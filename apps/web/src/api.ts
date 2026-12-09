@@ -1,6 +1,6 @@
 import type {
   ArchitectureComparison, ArchitectureRules, ChangeAnalysis, ChangeAnalysisInput, ChangeAnalysisSummary,
-  CreateProjectInput, HealthStatus, LlmSettingsInput, LlmSettingsStatus, PlanDraft, PlanInput,
+  CreateProjectInput, EditablePlanInput, GeneratePlanInput, HealthStatus, LlmSettingsInput, LlmSettingsStatus, PlanDraft, PlanInput,
   PlanScenarioComparison, PlanScenarioInput, PlanVersion, PlanVersionSummary, Project, RepositoryScan,
   RepositoryScanDetail, ScanPreflight,
 } from '@archguard/contracts'
@@ -73,8 +73,14 @@ export const api = {
     request<PlanVersionSummary[]>(`/projects/${projectId}/plan-versions`, { signal }),
   getPlan: (projectId: string, version: number, signal: AbortSignal) =>
     request<PlanVersion>(`/projects/${projectId}/plan-versions/${version}`, { signal }),
-  previewPlan: (projectId: string, input: PlanInput) =>
-    request<PlanDraft>(`/projects/${projectId}/plan-versions/preview`, json('POST', input)),
+  previewPlan: (projectId: string, input: PlanInput, signal?: AbortSignal) =>
+    request<PlanDraft>(`/projects/${projectId}/plan-versions/preview`, { ...json('POST', input), signal }),
+  generatePlan: (projectId: string, input: GeneratePlanInput, signal: AbortSignal) =>
+    request<EditablePlanInput>(`/projects/${projectId}/plan-versions/generate`, { ...json('POST', input), signal }),
+  previewStructuredPlan: (projectId: string, input: EditablePlanInput, signal: AbortSignal) =>
+    request<PlanDraft>(`/projects/${projectId}/plan-versions/structured/preview`, { ...json('POST', input), signal }),
+  createStructuredPlan: (projectId: string, input: EditablePlanInput, signal: AbortSignal) =>
+    request<PlanVersion>(`/projects/${projectId}/plan-versions/structured`, { ...json('POST', input), signal }),
   createPlan: (projectId: string, input: PlanInput) =>
     request<PlanVersion>(`/projects/${projectId}/plan-versions`, json('POST', input)),
   previewScenarios: (projectId: string, version: number, input: PlanScenarioInput) =>

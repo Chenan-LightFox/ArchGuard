@@ -27,6 +27,7 @@ const connectionStatuses = {
 
 export function App() {
   const [section, setSection] = useState<Section>('projects')
+  const [planDirty, setPlanDirty] = useState(false)
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedId, setSelectedId] = useState<string>()
   const [ready, setReady] = useState(false)
@@ -93,7 +94,12 @@ export function App() {
         </div>
         <nav aria-label="工作台">
           {(Object.keys(sections) as Section[]).map((key) => (
-            <button key={key} onClick={() => setSection(key)} aria-current={section === key ? 'page' : undefined}>
+            <button key={key} onClick={() => {
+              if (key === section) return
+              if (section === 'plans' && planDirty && !window.confirm('计划中有未发布的内容，离开后将丢失。确定离开？')) return
+              setPlanDirty(false)
+              setSection(key)
+            }} aria-current={section === key ? 'page' : undefined}>
               {sections[key].nav}
             </button>
           ))}
@@ -139,7 +145,11 @@ export function App() {
             </section>
           )
         ) : section === 'plans' ? (
-          active ? <PlansPage key={active.id} project={active} /> : (
+          active ? <PlansPage key={active.id} project={active} onDirtyChange={setPlanDirty} onOpenLlm={() => {
+            if (planDirty && !window.confirm('前往 LLM 设置会离开当前页面，未发布内容将丢失。确定继续？')) return
+            setPlanDirty(false)
+            setSection('llm')
+          }} /> : (
             <section className="card">
               <h2>先选择一个项目</h2>
               <button className="secondary" onClick={() => setSection('projects')}>返回项目工作区</button>
