@@ -20,14 +20,17 @@ import type {
   DecideInput,
   ApprovalResult,
   ApprovalDecision,
+  ConfirmAnalysisInput,
   ScenarioRevision,
   ScenarioInputSet,
+  SessionActor,
   UpdateChangeRequestInput,
 } from '@archguard/contracts'
 import type { AnalysisAdapter, AnalysisContext, ScenarioAdapter } from './adapters'
-import { ANALYSIS_ADAPTER, NotConnectedAnalysisAdapter, NotConnectedScenarioAdapter, SCENARIO_ADAPTER } from './adapters'
+import { ANALYSIS_ADAPTER, SCENARIO_ADAPTER } from './adapters'
 import { ActorResolver } from './actor'
 import { createFixtureAdapters } from './fixture-adapters'
+import { createProductionAdapters } from './production-adapters'
 import { fail, toHttpException } from './errors'
 import { SqliteStore } from '../storage/sqlite-store'
 import { StorageModule } from '../storage/storage.module'
@@ -36,6 +39,26 @@ import { LlmModule } from '../llm/llm.module'
 
 export { parseAiReview } from './change-analyses.controller'
 
+@Controller('session')
+export class SessionController {
+  constructor(@Inject(ActorResolver) private readonly actors: ActorResolver) {}
+
+  @Get()
+  current(@Headers('authorization') authorization: string | undefined): SessionActor {
+    try {
+      const actor = this.actors.resolve(authorization)
+      if (!actor) fail('NOT_AUTHENTICATED', 401, '请提供有效的身份令牌。')
+      return {
+        id: actor.id,
+        name: actor.name,
+        roles: [...actor.roles],
+        projects: actor.projects === 'all' ? 'all' : [...actor.projects],
+      }
+    } catch (error) {
+      throw toHttpException(error)
+    }
+  }
+}
 
 function parseCreate(body: unknown): CreateChangeRequestInput {
   const input = body as Partial<CreateChangeRequestInput> | null
@@ -216,6 +239,30 @@ export class ChangesController {
     })
   }
 
+  @Post(':changeId/analyses/:analysisId/confirm')
+  @HttpCode(HttpStatus.OK)
+  confirmAnalysis(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('changeId', ParseUUIDPipe) changeId: string,
+    @Param('analysisId', ParseUUIDPipe) analysisId: string,
+    @Headers('authorization') authorization: string | undefined,
+    @Body() body: unknown,
+  ): AnalysisRevision {
+    return this.run(() => {
+      const input = body as Partial<ConfirmAnalysisInput> | null
+      if (!Number.isInteger(input?.expectedRevision) || !Array.isArray(input?.acknowledgedOpenItems) ||
+          input.acknowledgedOpenItems.length > 200 ||
+          input.acknowledgedOpenItems.some((item) => typeof item !== 'string' || !item.trim() || item.length > 4000) ||
+          new Set(input.acknowledgedOpenItems).size !== input.acknowledgedOpenItems.length) {
+        fail('VALIDATION_ERROR', 400, '请提供预期修订号和已确认事项。')
+      }
+      return this.store.confirmAnalysisRevision(projectId, changeId, analysisId, this.actors.resolve(authorization), {
+        expectedRevision: input.expectedRevision as number,
+        acknowledgedOpenItems: input.acknowledgedOpenItems as string[],
+      })
+    })
+  }
+
   @Post(':changeId/scenarios')
   @HttpCode(HttpStatus.CREATED)
   addScenarios(
@@ -303,20 +350,20 @@ export class ChangesController {
 
 @Module({
   imports: [StorageModule, LlmModule],
-  controllers: [ChangesController, ChangeAnalysesController],
+  controllers: [ChangesController, ChangeAnalysesController, SessionController],
   providers: [
     ActorResolver,
     {
       provide: ANALYSIS_ADAPTER,
       useFactory: () => process.env.ARCHGUARD_ENABLE_DEMO_FIXTURES === '1'
         ? createFixtureAdapters().analysis
-        : new NotConnectedAnalysisAdapter(),
+        : createProductionAdapters().analysis,
     },
     {
       provide: SCENARIO_ADAPTER,
       useFactory: () => process.env.ARCHGUARD_ENABLE_DEMO_FIXTURES === '1'
         ? createFixtureAdapters().scenario
-        : new NotConnectedScenarioAdapter(),
+        : createProductionAdapters().scenario,
     },
   ],
   exports: [ActorResolver],

@@ -9,9 +9,9 @@
 - `npm run check`、`npm test`、`npm run build` 在本机全部通过。
 - 独立使用临时数据库测试，未污染真实库，未删除真实数据库。
 - 未改动 A 的页面、B 的算法、C 的计算器或扫描核心；只对 `build-plan.ts` 做了“抽出可复用排程/成本函数”的最小重构，原有行为与测试保持不变。
-- B/C 未接通时接口返回明确的 `NOT_READY`（HTTP 503），不使用假数据冒充成功。
+- B/C 的默认生产适配器已接入确定性分析、排程和三方案重算；显式注入未接通适配器时仍会返回 `NOT_READY`，不会使用假数据冒充成功。
 
-“D 独立测试完成”不等于“与全团队正式集成完成”。A/B/C/E 的页面、真实需求映射与影响分析、真实三方案计算器、实施与报告页面仍需各自接入，本文只提供适配接口与联调示例。
+审批与发布、复扫与报告页面已经接入现有后端；本机自动测试覆盖默认分析与方案适配器、提交快照摘要、审批发布、实施证据和报告。仍在页面外部完成的事项包括真实身份系统、延期事项正式排期和真实仓库端到端演练。
 
 ## 2. 修改文件与实现说明
 
@@ -23,7 +23,8 @@
 | `apps/api/src/projects/projects.module.ts` | 删除项目时把领域错误翻译为稳定 HTTP 错误 |
 | `apps/api/src/changes/errors.ts` | 统一 `DomainError` 与稳定 `code` 错误响应 |
 | `apps/api/src/changes/actor.ts` | 最小后端 `ActorResolver`，演示令牌 → 身份/角色/项目成员 |
-| `apps/api/src/changes/adapters.ts` | B/C 适配器接口与默认“未接通”实现 |
+| `apps/api/src/changes/adapters.ts` | B/C 适配器接口与用于故障提示的“未接通”实现 |
+| `apps/api/src/changes/production-adapters.ts` | 默认分析与方案适配器，复用确定性影响分析和排程重算 |
 | `apps/api/src/changes/fixture-adapters.ts` | 仅测试/演示用的夹具适配器（明确标注，不冒充真实 AI） |
 | `apps/api/src/changes/changes.module.ts` | 变更申请、分析、方案、提交、决策接口 |
 | `apps/api/src/implementation/implementation.module.ts` | 实施检查与证据追加接口 |
@@ -127,7 +128,7 @@
 
 ## 8. B/C 适配状态与 A/E 联调示例
 
-B 适配器接口：`AnalysisAdapter.analyze(context, body) -> AnalysisDraft`。C 适配器接口：`ScenarioAdapter.compute(context, ScenarioInputSet) -> ScenarioDraft`。默认实现为“未接通”，返回 503 `NOT_READY`。设置 `ARCHGUARD_ENABLE_DEMO_FIXTURES=1` 才会启用夹具适配器（仅测试/演示）。
+B 适配器接口：`AnalysisAdapter.analyze(context, body) -> AnalysisDraft`。C 适配器接口：`ScenarioAdapter.compute(context, ScenarioInputSet) -> ScenarioDraft`。默认 provider 使用 `production-adapters.ts`，复用确定性影响分析和排程重算。设置 `ARCHGUARD_ENABLE_DEMO_FIXTURES=1` 可启用夹具适配器（仅测试/演示）。
 
 A/E 联调最小流程（`Authorization` 省略未写）：
 
@@ -156,20 +157,20 @@ npm run demo:d -w @archguard/api
 
 ## 10. 实际测试结果
 
-2026-11-17 本机（Node v22.22.1）：
+2026-12-09 本机（Node v22）：
 
 ```text
 npm run check  通过（api + web 类型检查）
-npm test       通过（6 个测试文件，0 失败）
+npm test       通过（11 个测试文件、63 项测试，0 失败）
 npm run build  通过
 ```
 
-测试覆盖：真实旧库迁移（旧 `implementation_checks` 重建、绑定列补齐）、跨项目引用与越权、草稿修订冲突与原子 409、未确认映射/缺估算/伪造 metrics 拒绝、v2 基线更新后旧 v1 分析与方案不能提交、提交与草稿修改的多进程并发竞争（读取后、获取提交锁前被另一进程修改，旧修订返回 409）、审批强制 `submissionId`+`snapshotHash` 且旧页面不能批准新提交、完成态门禁（零证据/失败验收/不可比复扫/覆盖复核）、跨仓库复扫不可比、实施检查追加版本不覆盖历史、同键重试/异内容冲突/换键重试、同申请与同基线两项变更的真实多进程并发、手动发布后的基线过期、事务中途故障注入后完整回滚、重启后记录与幂等仍有效、历史报告修改前后对照稳定、真实 HTTP 集成（鉴权/提交/审批/报告）且不泄露令牌。
+测试覆盖：默认确定性分析/方案适配器、分析确认、提交快照摘要、真实旧库迁移（旧 `implementation_checks` 重建、绑定列补齐）、跨项目引用与越权、草稿修订冲突与原子 409、未确认映射/缺估算/伪造 metrics 拒绝、v2 基线更新后旧 v1 分析与方案不能提交、提交与草稿修改的多进程并发竞争、审批强制 `submissionId`+`snapshotHash`、完成态门禁、跨仓库复扫不可比、实施检查追加版本不覆盖历史、幂等重试、同基线并发审批、事务回滚、重启恢复、历史报告稳定，以及真实 HTTP 集成中的身份读取、提交、审批和报告。
 
 ## 11. 已知限制与剩余集成事项
 
-- B/C 未接通时，分析与方案接口按约定返回 503 `NOT_READY`；需 B、C 分别实现真实 `AnalysisAdapter` / `ScenarioAdapter` 并替换默认 provider。
+- 默认 provider 已接入确定性 `AnalysisAdapter` / `ScenarioAdapter`，复用现有影响分析和排程重算；`ARCHGUARD_ENABLE_DEMO_FIXTURES=1` 可继续启用测试夹具。
 - 演示令牌 `ARCHGUARD_ACTORS_JSON` 是课程演示的最小身份机制，不是完整 SSO/注册体系；生产需要替换为真实身份系统。
 - 延期待办只生成待办，不创建内容相同的计划版本；当前没有“正式排期”接口，`scheduled_at` 尚无可写入口，延期事项在排期前保持 `waiting_scheduling`。A/E 若需要，可按文档中的 `deferred_items` 结构补充排期接口。
 - 复扫比较复用现有 `compareArchitecture`；规则版本、分层配置或解析器版本不一致时明确返回不可比原因，不会输出误导性的“问题已清零”。
-- 报告接口只输出 JSON，暂不引入 PDF/Word；页面与导出由 A/E 负责。
+- 报告页面已提供 JSON 下载和浏览器打印；尚未直接生成 PDF/Word 文件。

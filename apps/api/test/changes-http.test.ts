@@ -95,6 +95,9 @@ test('real HTTP integration: auth, submit, decide, and report', async (t) => {
     assert.equal(unauth.status, 401)
 
     const auth = (token: string) => ({ Authorization: `Bearer ${token}` })
+    const currentSession = await request(base, '/api/session', { headers: auth('member-token') })
+    assert.equal(currentSession.status, 200)
+    assert.equal(currentSession.body.name, '成员甲')
     const created = await request(base, `/api/projects/${project.id}/change-requests`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...auth('member-token') },
       body: JSON.stringify({ title: '新增导出审计记录', description: '演示', basePlanVersion: 1, baseScanId: scan.id }),
@@ -118,8 +121,8 @@ test('real HTTP integration: auth, submit, decide, and report', async (t) => {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...auth('member-token') }, body: JSON.stringify({ selectedKind: 'accept' }),
     })
     assert.equal(submitted.status, 200)
-    const submission = submitted.body as unknown as { id: string; snapshot: unknown }
-    const snapshotHash = createHash('sha256').update(JSON.stringify(submission.snapshot)).digest('hex')
+    const submission = submitted.body as unknown as { id: string; snapshot: unknown; snapshotHash: string }
+    assert.equal(submission.snapshotHash, createHash('sha256').update(JSON.stringify(submission.snapshot)).digest('hex'))
 
     const missing = await request(base, `/api/projects/${project.id}/change-requests/${changeId}/decisions`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...auth('approver-token') },
@@ -135,7 +138,7 @@ test('real HTTP integration: auth, submit, decide, and report', async (t) => {
 
     const decision = await request(base, `/api/projects/${project.id}/change-requests/${changeId}/decisions`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...auth('approver-token') },
-      body: JSON.stringify({ decision: 'approved', idempotencyKey: 'http-1', comment: '通过', submissionId: submission.id, expectedSnapshotHash: snapshotHash }),
+      body: JSON.stringify({ decision: 'approved', idempotencyKey: 'http-1', comment: '通过', submissionId: submission.id, expectedSnapshotHash: submission.snapshotHash }),
     })
     assert.equal(decision.status, 200)
     assert.equal((decision.body as unknown as { decision: { publishedPlanVersion: number } }).decision.publishedPlanVersion, 2)

@@ -1,9 +1,12 @@
 import type {
-  ArchitectureComparison, ArchitectureRules, ChangeAnalysis, ChangeAnalysisInput, ChangeAnalysisSummary,
-  CreateProjectInput, EditablePlanInput, GeneratePlanInput, HealthStatus, LlmSettingsInput, LlmSettingsStatus, PlanDraft, PlanInput,
-  PlanScenarioComparison, PlanScenarioInput, PlanVersion, PlanVersionSummary, Project, RepositoryScan,
-  RepositoryScanDetail, ScanPreflight,
+  AnalysisRevision, ArchitectureComparison, ArchitectureRules, ChangeAnalysis, ChangeAnalysisInput, ChangeAnalysisSummary,
+  ApprovalDecision, ApprovalResult, ChangeReport, ChangeRequest, ChangeSubmission, CreateChangeRequestInput,
+  CreateProjectInput, EditablePlanInput, GeneratePlanInput, HealthStatus, ImplementationCheck, ImplementationCheckInput,
+  LlmSettingsInput, LlmSettingsStatus, PlanDraft, PlanInput, PlanScenarioComparison, PlanScenarioInput, PlanVersion,
+  PlanVersionSummary, Project, RepositoryScan, RepositoryScanDetail, ScanPreflight, ScenarioDraft, ScenarioInputSet,
+  ScenarioRevision, SessionActor, UpdateChangeRequestInput,
 } from '@archguard/contracts'
+import { authHeaders } from './auth-token'
 
 const siteBase = import.meta.env.BASE_URL.replace(/\/+$/, '')
 const apiBase = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '') ||
@@ -12,7 +15,7 @@ const apiBase = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '') ||
 const healthPath = '/health'
 
 class ApiResponseError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message)
   }
 }
@@ -21,15 +24,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const url = `${apiBase}${path}`
   let response: Response
   try {
-    response = await fetch(url, init)
+    const headers = new Headers(init?.headers)
+    for (const [key, value] of Object.entries(authHeaders() ?? {})) headers.set(key, value)
+    response = await fetch(url, { ...init, headers })
   } catch (error) {
     if (init?.signal?.aborted) throw error
     throw new Error(`无法请求 ${url}。`)
   }
   if (!response.ok) {
-    const body: { message?: unknown } | null = await response.json().catch(() => null)
+    const body: { message?: unknown; code?: unknown } | null = await response.json().catch(() => null)
     const message = typeof body?.message === 'string' ? body.message : `${url} 返回 HTTP ${response.status}。`
-    throw new ApiResponseError(response.status, message)
+    throw new ApiResponseError(response.status, message, typeof body?.code === 'string' ? body.code : undefined)
   }
   try {
     return await response.json() as T
@@ -40,7 +45,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 }
 
-function json(method: 'POST' | 'PUT', body: object): RequestInit {
+function json(method: 'POST' | 'PUT' | 'PATCH', body: object): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
 }
 
@@ -100,4 +105,57 @@ export const api = {
   extractAiCandidates: (projectId: string, analysisId: string) =>
     request<ChangeAnalysis>(`/projects/${projectId}/change-analyses/${analysisId}/ai-candidates`,
       json('POST', {})),
+  getSession: (signal: AbortSignal) => request<SessionActor>('/session', { signal, cache: 'no-store' }),
+  listChangeRequests: (projectId: string, signal: AbortSignal) =>
+    request<ChangeRequest[]>(`/projects/${projectId}/change-requests`, { signal, cache: 'no-store' }),
+  getChangeRequest: (projectId: string, changeId: string, signal: AbortSignal) =>
+    request<ChangeRequest>(`/projects/${projectId}/change-requests/${changeId}`, { signal, cache: 'no-store' }),
+  createChangeRequest: (projectId: string, input: CreateChangeRequestInput) =>
+    request<ChangeRequest>(`/projects/${projectId}/change-requests`, json('POST', input)),
+  updateChangeRequest: (projectId: string, changeId: string, input: UpdateChangeRequestInput) =>
+    request<ChangeRequest>(`/projects/${projectId}/change-requests/${changeId}`, json('PATCH', input)),
+  listAnalysisRevisions: (projectId: string, changeId: string, signal: AbortSignal) =>
+    request<AnalysisRevision[]>(
+      `/projects/${projectId}/change-requests/${changeId}/analyses`, { signal, cache: 'no-store' }),
+  createAnalysisRevision: (projectId: string, changeId: string, signal?: AbortSignal) =>
+    request<AnalysisRevision>(
+      `/projects/${projectId}/change-requests/${changeId}/analyses`, { ...json('POST', {}), signal }),
+  confirmAnalysisRevision: (projectId: string, changeId: string, analysisId: string, expectedRevision: number,
+    acknowledgedOpenItems: string[]) =>
+    request<AnalysisRevision>(
+      `/projects/${projectId}/change-requests/${changeId}/analyses/${analysisId}/confirm`,
+      json('POST', { expectedRevision, acknowledgedOpenItems })),
+  listScenarioRevisions: (projectId: string, changeId: string, signal: AbortSignal) =>
+    request<ScenarioRevision[]>(`/projects/${projectId}/change-requests/${changeId}/scenarios`,
+      { signal, cache: 'no-store' }),
+  createScenarioRevision: (projectId: string, changeId: string, input: ScenarioInputSet) =>
+    request<ScenarioRevision>(`/projects/${projectId}/change-requests/${changeId}/scenarios`, json('POST', input)),
+  submitChangeRequest: (projectId: string, changeId: string, selectedKind: 'accept' | 'reduce' | 'defer') =>
+    request<ChangeSubmission>(`/projects/${projectId}/change-requests/${changeId}/submit`,
+      json('POST', { selectedKind })),
+  listSubmissions: (projectId: string, changeId: string, signal: AbortSignal) =>
+    request<ChangeSubmission[]>(`/projects/${projectId}/change-requests/${changeId}/submissions`, { signal }),
+  listDecisions: (projectId: string, changeId: string, signal: AbortSignal) =>
+    request<ApprovalDecision[]>(`/projects/${projectId}/change-requests/${changeId}/decisions`, { signal }),
+  decideChangeRequest: (projectId: string, changeId: string, input: {
+    decision: 'approved' | 'rejected'
+    comment: string
+    idempotencyKey: string
+    submissionId: string
+    expectedSnapshotHash: string
+  }) => request<ApprovalResult>(`/projects/${projectId}/change-requests/${changeId}/decisions`, json('POST', input)),
+  listImplementationChecks: (projectId: string, changeId: string, signal: AbortSignal) =>
+    request<ImplementationCheck[]>(`/projects/${projectId}/change-requests/${changeId}/implementation-checks`, { signal }),
+  recordImplementationCheck: (projectId: string, changeId: string, input: ImplementationCheckInput) =>
+    request<ImplementationCheck>(`/projects/${projectId}/change-requests/${changeId}/implementation-checks`,
+      json('POST', input)),
+  getChangeReport: (projectId: string, changeId: string, signal: AbortSignal,
+    submissionId?: string, implementationCheckId?: string) => {
+    const query = new URLSearchParams()
+    if (submissionId) query.set('submissionId', submissionId)
+    if (implementationCheckId) query.set('implementationCheckId', implementationCheckId)
+    const suffix = query.size ? `?${query.toString()}` : ''
+    return request<ChangeReport>(`/projects/${projectId}/change-requests/${changeId}/report${suffix}`,
+      { signal, cache: 'no-store' })
+  },
 }

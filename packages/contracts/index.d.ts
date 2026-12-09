@@ -371,7 +371,20 @@ export interface ChangeSubmission {
   selectedKind: ScenarioKind
   requesterId: string
   snapshot: ChangeSnapshot
+  snapshotHash: string
   createdAt: string
+}
+
+export interface ConfirmAnalysisInput {
+  expectedRevision: number
+  acknowledgedOpenItems: string[]
+}
+
+export interface SessionActor {
+  id: string
+  name: string
+  roles: ('member' | 'approver')[]
+  projects: string[] | 'all'
 }
 
 export type ApprovalOutcome = 'approved' | 'rejected'

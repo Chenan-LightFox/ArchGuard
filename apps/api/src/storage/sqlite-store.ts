@@ -143,7 +143,8 @@ const submissionColumns = `
   base_scan_id AS baseScanId, base_scan_commit AS baseScanCommit,
   analysis_revision_id AS analysisRevisionId, scenario_revision_id AS scenarioRevisionId,
   selected_kind AS selectedKind,
-  requester_id AS requesterId, snapshot_json AS snapshotJson, created_at AS createdAt
+  requester_id AS requesterId, snapshot_json AS snapshotJson, snapshot_hash AS snapshotHash,
+  created_at AS createdAt
 `
 
 type SubmissionRow = Omit<ChangeSubmission, 'snapshot'> & {
@@ -979,6 +980,40 @@ export class SqliteStore {
     return readAnalysis(this.db.prepare(`SELECT ${analysisColumns} FROM analysis_revisions WHERE id = ?`).get(id) as AnalysisRow)
   }
 
+  confirmAnalysisRevision(
+    projectId: string,
+    changeId: string,
+    analysisId: string,
+    actor: Actor | undefined,
+    input: { expectedRevision: number; acknowledgedOpenItems: string[] },
+  ): AnalysisRevision {
+    const member = this.requireMember(actor, projectId)
+    const changeRequest = this.requireChangeRequest(projectId, changeId)
+    if (changeRequest.status !== 'draft') fail('STATE_CONFLICT', 409, '只有草稿状态的申请可以确认分析。')
+    if (changeRequest.requesterId !== member.id) fail('FORBIDDEN', 403, '只有申请人可以确认影响分析。')
+    if (input.expectedRevision !== changeRequest.draftRevision) {
+      fail('REVISION_CONFLICT', 409, '申请已更新，请重新读取分析结果。')
+    }
+    const analysis = this.getAnalysisRevision(projectId, changeId, analysisId)
+    if (!analysis) fail('NOT_FOUND', 404, '找不到该分析版本。')
+    if (analysis.changeRequestRevision !== changeRequest.draftRevision) {
+      fail('STATE_CONFLICT', 409, '分析版本已过期，请重新分析。')
+    }
+    const latest = this.latestAnalysisRevision(changeId)
+    if (!latest || latest.id !== analysis.id) fail('STATE_CONFLICT', 409, '只能确认最新分析版本。')
+    const expected = [...analysis.openItems].sort()
+    const acknowledged = [...input.acknowledgedOpenItems].sort()
+    if (JSON.stringify(expected) !== JSON.stringify(acknowledged)) {
+      fail('VALIDATION_ERROR', 400, '请先复核并确认全部待确认事项。')
+    }
+    this.db.prepare(`
+      UPDATE analysis_revisions
+      SET open_items_json = '[]', confirmed_by = ?, confirmed_at = ?
+      WHERE change_request_id = ? AND id = ?
+    `).run(member.id, new Date().toISOString(), changeId, analysisId)
+    return this.getAnalysisRevision(projectId, changeId, analysisId)!
+  }
+
   listScenarioRevisions(projectId: string, changeId: string): ScenarioRevision[] {
     this.requireChangeRequest(projectId, changeId)
     const rows = this.db.prepare(`
@@ -1007,6 +1042,9 @@ export class SqliteStore {
     if (changeRequest.status !== 'draft') fail('STATE_CONFLICT', 409, '只有草稿状态的申请可以创建方案版本。')
     const analysis = this.latestAnalysisRevision(changeId)
     if (!analysis) fail('STATE_CONFLICT', 409, '请先创建并确认分析版本。')
+    if (!analysis.confirmedBy || analysis.openItems.length) {
+      fail('STATE_CONFLICT', 409, '请先确认全部影响与待确认事项。')
+    }
     if (analysis.changeRequestRevision !== changeRequest.draftRevision) {
       fail('STATE_CONFLICT', 409, '分析版本已过期，请基于当前申请修订重新分析。')
     }
