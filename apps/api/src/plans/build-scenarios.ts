@@ -1,11 +1,7 @@
 import type { PlanDraft, PlanScenario, PlanScenarioComparison, PlanScenarioInput } from '@archguard/contracts'
-import { buildPlan } from './build-plan'
+import { buildPlanFromRequirements } from './build-plan'
 
 const money = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100
-
-function requirementsMarkdown(plan: PlanDraft): string {
-  return plan.requirements.map((item) => `## ${item.id} ${item.title}\n${item.description}`).join('\n\n')
-}
 
 function delta(base: PlanDraft, plan: PlanDraft) {
   return {
@@ -16,10 +12,12 @@ function delta(base: PlanDraft, plan: PlanDraft) {
 }
 
 export function buildScenarios(base: PlanDraft, version: number, input: PlanScenarioInput): PlanScenarioComparison {
-  const markdown = requirementsMarkdown(base)
-
-  const accept = buildPlan(markdown, input.acceptTasksCsv)
-  const reduce = buildPlan(markdown, input.reduceTasksCsv)
+  const fromCsv = (csv: string): PlanDraft => ({
+    ...buildPlanFromRequirements(base.requirements, csv),
+    ...(base.planningContext ? { planningContext: base.planningContext } : {}),
+  })
+  const accept = fromCsv(input.acceptTasksCsv)
+  const reduce = fromCsv(input.reduceTasksCsv)
 
   const scenarios: PlanScenario[] = [
     {
@@ -43,7 +41,7 @@ export function buildScenarios(base: PlanDraft, version: number, input: PlanScen
   ]
 
   if (input.deferTasksCsv.trim()) {
-    const future = buildPlan(markdown, input.deferTasksCsv)
+    const future = fromCsv(input.deferTasksCsv)
     scenarios.push({
       kind: 'defer',
       title: '延后实施',

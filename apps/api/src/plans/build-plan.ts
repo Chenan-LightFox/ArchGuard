@@ -1,4 +1,5 @@
 import type { PlanDraft, PlanRequirement, PlanTask } from '@archguard/contracts'
+import { parseEditablePlan } from './plan-input'
 
 const columns = ['id', 'title', 'requirementIds', 'predecessorIds', 'effortHours', 'durationDays', 'hourlyRate', 'modulePaths']
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/
@@ -138,7 +139,10 @@ export function scheduleTasks(input: readonly PlanTask[]): { tasks: PlanTask[]; 
 }
 
 export function buildPlan(markdown: string, csv: string): PlanDraft {
-  const requirements = parseRequirements(markdown)
+  return buildPlanFromRequirements(parseRequirements(markdown), csv)
+}
+
+export function buildPlanFromRequirements(requirements: PlanRequirement[], csv: string): PlanDraft {
   const requirementIds = new Set(requirements.map(({ id }) => id))
   const [header, ...rows] = parseCsv(csv)
   if (!header || header.length !== columns.length || columns.some((column) => !header.includes(column))) {
@@ -170,49 +174,21 @@ export function buildPlan(markdown: string, csv: string): PlanDraft {
       earliestStart: 0, earliestFinish: 0,
     })
   }
-  const { tasks: scheduled, criticalPath } = scheduleTasks([...tasks.values()])
-  const effortHours = scheduled.reduce((sum, task) => sum + task.effortHours, 0)
-  const last = scheduled.reduce((latest, task) => (task.earliestFinish > (latest?.earliestFinish ?? -1) ? task : latest), undefined as PlanTask | undefined)
-  return {
-    requirements,
-    tasks: scheduled,
-    metrics: {
-      effortHours,
-      durationDays: last?.earliestFinish ?? 0,
-      cost: planCost(scheduled),
-      criticalPath,
-    },
-  }
+  return buildStructuredPlan({ requirements, tasks: [...tasks.values()] })
 }
 
-export function recomputePlan(plan: PlanDraft): PlanDraft {
-  const requirementIds = new Set(plan.requirements.map(({ id }) => id))
-  if (plan.requirements.length !== requirementIds.size) throw new Error('需求编号存在重复。')
-  for (const requirement of plan.requirements) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(requirement.id) || !requirement.title.trim()) {
-      throw new Error(`需求 ${requirement.id} 的编号或标题无效。`)
-    }
-  }
-  const ids = new Set<string>()
-  for (const task of plan.tasks) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(task.id) || !task.title || ids.has(task.id)) {
-      throw new Error(`任务 ${task.id} 的编号或标题无效，或编号已存在。`)
-    }
-    ids.add(task.id)
-    if (!Number.isFinite(task.effortHours) || task.effortHours < 0 || task.effortHours > 1_000_000) {
-      throw new Error(`任务 ${task.id} 的工时无效。`)
-    }
-    if (!Number.isFinite(task.hourlyRate) || task.hourlyRate < 0 || task.hourlyRate > 1_000_000) {
-      throw new Error(`任务 ${task.id} 的费率无效。`)
-    }
-    if (!Number.isFinite(task.durationDays) || task.durationDays < 0 || task.durationDays > 1_000_000) {
-      throw new Error(`任务 ${task.id} 的持续时长无效。`)
-    }
-    for (const requirement of task.requirementIds) {
-      if (!requirementIds.has(requirement)) throw new Error(`任务 ${task.id} 引用了不存在的需求 ${requirement}。`)
-    }
-  }
-  const { tasks: scheduled, criticalPath } = scheduleTasks(plan.tasks)
+export function buildStructuredPlan(value: unknown): PlanDraft {
+  return computePlan(value, false)
+}
+
+function computePlan(value: unknown, allowEmptyTasks: boolean): PlanDraft {
+  const plan = parseEditablePlan(value, allowEmptyTasks)
+  const complete: PlanTask[] = plan.tasks.map((task) => {
+    if (task.effortHours === null) throw new Error(`请补充任务 ${task.id} 的工时。`)
+    if (task.hourlyRate === null) throw new Error(`请补充任务 ${task.id} 的费率；免费任务可明确填写 0。`)
+    return { ...task, effortHours: task.effortHours, hourlyRate: task.hourlyRate, durationDays: task.durationDays ?? task.effortHours / 8, earliestStart: 0, earliestFinish: 0 }
+  })
+  const { tasks: scheduled, criticalPath } = scheduleTasks(complete)
   const last = scheduled.reduce((latest, task) => (task.earliestFinish > (latest?.earliestFinish ?? -1) ? task : latest), undefined as PlanTask | undefined)
   const metrics = {
     effortHours: scheduled.reduce((sum, task) => sum + task.effortHours, 0),
@@ -221,4 +197,8 @@ export function recomputePlan(plan: PlanDraft): PlanDraft {
     criticalPath,
   }
   return { ...plan, tasks: scheduled, metrics }
+}
+
+export function recomputePlan(plan: PlanDraft): PlanDraft {
+  return computePlan(plan, true)
 }

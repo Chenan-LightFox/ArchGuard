@@ -113,5 +113,5 @@ class LlmSettingsController {
   clear() { return this.gateway.clear() }
 }
 
-@Module({ providers: [LlmGateway], controllers: [LlmSettingsController], exports: [LlmGateway] })
+@Module({ providers: [LlmGateway, OpenAiCompatibleProvider], controllers: [LlmSettingsController], exports: [LlmGateway, OpenAiCompatibleProvider] })
 export class LlmModule {}

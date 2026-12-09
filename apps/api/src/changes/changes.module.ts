@@ -32,7 +32,7 @@ import { fail, toHttpException } from './errors'
 import { SqliteStore } from '../storage/sqlite-store'
 import { StorageModule } from '../storage/storage.module'
 import { ChangeAnalysesController } from './change-analyses.controller'
-import { LlmModule, OpenAiCompatibleProvider } from '../llm/llm.module'
+import { LlmModule } from '../llm/llm.module'
 
 export { parseAiReview } from './change-analyses.controller'
 
@@ -306,7 +306,6 @@ export class ChangesController {
   controllers: [ChangesController, ChangeAnalysesController],
   providers: [
     ActorResolver,
-    OpenAiCompatibleProvider,
     {
       provide: ANALYSIS_ADAPTER,
       useFactory: () => process.env.ARCHGUARD_ENABLE_DEMO_FIXTURES === '1'

@@ -107,6 +107,38 @@ export interface PlanInput {
   tasksCsv: string
 }
 
+export interface PlanPlanningContext {
+  source: 'llm' | 'import'
+  originalDescription?: string
+  assumptions: string[]
+  questions: string[]
+  scanId?: string
+  scanCommit?: string
+  contextLimited?: boolean
+}
+
+export interface EditablePlanTask {
+  id: string
+  title: string
+  requirementIds: string[]
+  predecessorIds: string[]
+  modulePaths: string[]
+  effortHours: number | null
+  durationDays: number | null
+  hourlyRate: number | null
+}
+
+export interface EditablePlanInput {
+  requirements: PlanRequirement[]
+  tasks: EditablePlanTask[]
+  planningContext?: PlanPlanningContext
+}
+
+export interface GeneratePlanInput {
+  description: string
+  scanId?: string
+}
+
 export interface PlanRequirement {
   id: string
   title: string
@@ -137,6 +169,7 @@ export interface PlanDraft {
   requirements: PlanRequirement[]
   tasks: PlanTask[]
   metrics: PlanMetrics
+  planningContext?: PlanPlanningContext
 }
 
 export interface PlanVersionSummary {
