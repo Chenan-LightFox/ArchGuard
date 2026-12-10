@@ -37,6 +37,7 @@ import type {
   ScanPreflight,
   ScenarioDraft,
   ScenarioRevision,
+  ScheduleDeferredItemInput,
   UpdateChangeRequestInput,
 } from '@archguard/contracts'
 import type { Actor } from '../changes/actor'
@@ -165,7 +166,8 @@ const decisionColumns = `
 const deferredColumns = `
   id, project_id AS projectId, change_request_id AS changeRequestId, submission_id AS submissionId,
   decision_id AS decisionId, scope_json AS scopeJson, future_estimate_json AS futureEstimateJson,
-  priority, scheduling_status AS schedulingStatus, created_at AS createdAt, scheduled_at AS scheduledAt
+  priority, scheduling_status AS schedulingStatus, created_at AS createdAt, scheduled_at AS scheduledAt,
+  scheduled_by AS scheduledBy
 `
 
 type DeferredRow = Omit<DeferredItem, 'scope' | 'futureEstimate'> & {
@@ -372,7 +374,8 @@ export class SqliteStore {
           priority TEXT NOT NULL,
           scheduling_status TEXT NOT NULL DEFAULT 'pending',
           created_at TEXT NOT NULL,
-          scheduled_at TEXT
+          scheduled_at TEXT,
+          scheduled_by TEXT
         );
 
         CREATE TABLE IF NOT EXISTS implementation_checks (
@@ -465,6 +468,10 @@ export class SqliteStore {
       if (!columns.some((column) => column.name === 'change_request_revision')) {
         this.db.exec(`ALTER TABLE ${table} ADD COLUMN change_request_revision INTEGER NOT NULL DEFAULT 0`)
       }
+    }
+    const deferredColumnsInfo = this.db.prepare('PRAGMA table_info(deferred_items)').all()
+    if (!deferredColumnsInfo.some((column) => column.name === 'scheduled_by')) {
+      this.db.exec('ALTER TABLE deferred_items ADD COLUMN scheduled_by TEXT')
     }
     const checkColumns = this.db.prepare('PRAGMA table_info(implementation_checks)').all()
     const isLegacy = checkColumns.length > 0 &&
@@ -1409,6 +1416,57 @@ export class SqliteStore {
       SELECT ${deferredColumns} FROM deferred_items WHERE change_request_id = ? AND id = ?
     `).get(changeId, deferredItemId) as DeferredRow | undefined
     return row ? readDeferred(row) : undefined
+  }
+
+  listDeferredItems(projectId: string, changeId: string): DeferredItem[] {
+    this.requireChangeRequest(projectId, changeId)
+    const rows = this.db.prepare(`
+      SELECT ${deferredColumns} FROM deferred_items
+      WHERE change_request_id = ? ORDER BY created_at DESC, id
+    `).all(changeId) as unknown as DeferredRow[]
+    return rows.map(readDeferred)
+  }
+
+  scheduleDeferredItem(
+    projectId: string,
+    changeId: string,
+    deferredItemId: string,
+    actor: Actor | undefined,
+    input: ScheduleDeferredItemInput,
+  ): DeferredItem {
+    const member = this.requireMember(actor, projectId)
+    const changeRequest = this.requireChangeRequest(projectId, changeId)
+    if (changeRequest.status !== 'approved') {
+      fail('STATE_CONFLICT', 409, '只有已批准的延期事项可以正式排期。')
+    }
+    const raw = typeof input?.scheduledAt === 'string' ? input.scheduledAt.trim() : ''
+    if (!raw || raw.length > 64) fail('VALIDATION_ERROR', 400, '请提供有效的排期时间。')
+    const timestamp = Date.parse(raw)
+    if (!Number.isFinite(timestamp)) fail('VALIDATION_ERROR', 400, '排期时间必须是有效的日期或时间。')
+    const scheduledAt = new Date(timestamp).toISOString()
+
+    const row = this.db.prepare(`
+      SELECT ${deferredColumns} FROM deferred_items WHERE change_request_id = ? AND id = ?
+    `).get(changeId, deferredItemId) as DeferredRow | undefined
+    if (!row) fail('NOT_FOUND', 404, '找不到该延期待办。')
+    const item = readDeferred(row)
+    if (item.schedulingStatus === 'scheduled') {
+      // 同一时间的重复请求按幂等重放处理；不同时间不能覆盖已有排期记录。
+      if (item.scheduledAt === scheduledAt) return item
+      fail('STATE_CONFLICT', 409, '该延期待办已经排期，不能覆盖已有排期时间。')
+    }
+
+    const { changes } = this.db.prepare(`
+      UPDATE deferred_items
+      SET scheduling_status = 'scheduled', scheduled_at = ?, scheduled_by = ?
+      WHERE id = ? AND change_request_id = ? AND scheduling_status = 'pending'
+    `).run(scheduledAt, member.id, deferredItemId, changeId)
+    if (changes !== 1) {
+      const current = this.getDeferredItem(projectId, changeId, deferredItemId)
+      if (current?.scheduledAt === scheduledAt) return current
+      fail('STATE_CONFLICT', 409, '延期待办状态已变化，请刷新后重试。')
+    }
+    return this.getDeferredItem(projectId, changeId, deferredItemId)!
   }
 
   saveImplementationCheck(

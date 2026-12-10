@@ -4,14 +4,14 @@
 
 ## 1. 结论先行
 
-角色 D（变更申请持久化、提交冻结、审批与版本发布、延期待办、实施证据与复扫、报告汇总、身份与权限）已完成独立实现与测试：
+角色 D（变更申请持久化、提交冻结、审批与版本发布、延期待办排期、实施证据与复扫、报告汇总、身份与权限）已完成独立实现与测试：
 
 - `npm run check`、`npm test`、`npm run build` 在本机全部通过。
 - 独立使用临时数据库测试，未污染真实库，未删除真实数据库。
 - 未改动 A 的页面、B 的算法、C 的计算器或扫描核心；只对 `build-plan.ts` 做了“抽出可复用排程/成本函数”的最小重构，原有行为与测试保持不变。
 - B/C 的默认生产适配器已接入确定性分析、排程和三方案重算；显式注入未接通适配器时仍会返回 `NOT_READY`，不会使用假数据冒充成功。
 
-审批与发布、复扫与报告页面已经接入现有后端；本机自动测试覆盖默认分析与方案适配器、提交快照摘要、审批发布、实施证据和报告。仍在页面外部完成的事项包括真实身份系统、延期事项正式排期和真实仓库端到端演练。
+审批与发布、复扫与报告页面已经接入现有后端；本机自动测试覆盖默认分析与方案适配器、提交快照摘要、审批发布、延期待办排期、实施证据和报告。仍在页面外部完成的事项包括真实身份系统、延期事项排期的页面入口和真实仓库端到端演练。
 
 ## 2. 修改文件与实现说明
 
@@ -19,14 +19,14 @@
 | --- | --- |
 | `packages/contracts/index.d.ts` | 新增 `ChangeRequest`、`AnalysisRevision`、`ScenarioRevision/Scheme`、`ChangeSubmission`、`ApprovalDecision/Result`、`DeferredItem`、`ImplementationCheck/Evidence`、`ChangeReport` 等共享类型 |
 | `apps/api/src/plans/build-plan.ts` | 抽出并导出 `scheduleTasks`、`planCost`、`recomputePlan`，供 C 适配器与服务端校验复用；`buildPlan` 行为不变 |
-| `apps/api/src/storage/sqlite-store.ts` | 新增 8 张表与 `plan_versions` 血统列迁移；新增领域读写方法与原子审批事务；`deleteProject` 对存在审计历史的项目返回 409 冲突而非外键 500 |
+| `apps/api/src/storage/sqlite-store.ts` | 新增 8 张表与 `plan_versions` 血统列迁移；新增领域读写方法、原子审批事务与延期待办排期；`deleteProject` 对存在审计历史的项目返回 409 冲突而非外键 500 |
 | `apps/api/src/projects/projects.module.ts` | 删除项目时把领域错误翻译为稳定 HTTP 错误 |
 | `apps/api/src/changes/errors.ts` | 统一 `DomainError` 与稳定 `code` 错误响应 |
 | `apps/api/src/changes/actor.ts` | 最小后端 `ActorResolver`，演示令牌 → 身份/角色/项目成员 |
 | `apps/api/src/changes/adapters.ts` | B/C 适配器接口与用于故障提示的“未接通”实现 |
 | `apps/api/src/changes/production-adapters.ts` | 默认分析与方案适配器，复用确定性影响分析和排程重算 |
 | `apps/api/src/changes/fixture-adapters.ts` | 仅测试/演示用的夹具适配器（明确标注，不冒充真实 AI） |
-| `apps/api/src/changes/changes.module.ts` | 变更申请、分析、方案、提交、决策接口 |
+| `apps/api/src/changes/changes.module.ts` | 变更申请、分析、方案、提交、决策、延期待办列表与排期接口 |
 | `apps/api/src/implementation/implementation.module.ts` | 实施检查与证据追加接口 |
 | `apps/api/src/reports/reports.module.ts` | 报告汇总接口 |
 | `apps/api/src/app.module.ts` | 注册 changes/implementation/reports 三个模块 |
@@ -47,7 +47,7 @@
 - `scenario_revisions`：C 的方案版本，一份同时保存 accept/reduce/defer 三个方案，并绑定 `analysis_revision_id` 与 `change_request_revision`，保证三方案基于同一分析版本与申请修订。
 - `change_submissions`：不可变提交快照，含完整 `snapshot_json`（冻结的申请标题/描述/基线/扫描/仓库来源、分析、三方案）与其 SHA-256 摘要。
 - `approval_decisions`：`submission_id` 与 `idempotency_key` 唯一约束，保证同一提交最多一个最终决策、同一幂等键唯一。
-- `deferred_items`：延期待办范围、未来暂估、优先级与待排期状态。
+- `deferred_items`：延期待办范围、未来暂估、优先级、待排期/已排期状态、排期时间与排期人。
 - `implementation_checks` + `implementation_evidences`：实施检查为追加式版本（`submission_id + revision` 唯一），每次记录新增一行，不覆盖历史状态、提交、复扫与验收；证据挂在具体检查版本下，只增不改。
 - `plan_versions` 新增血统列：`parent_version`、`source_change_request_id`、`source_submission_id`、`source_decision_id`，旧行保持 `NULL`，旧接口返回不变。
 
@@ -65,7 +65,7 @@
 - 提交在 `BEGIN IMMEDIATE` 写锁内重新读取申请、基线、扫描、分析与方案，与快照插入、`pending` 状态更新处于同一原子操作；最终状态更新使用 `draft_revision` 与 `status='draft'` 作为条件，版本变化或已提交返回 409，不会用旧修订覆盖新修订。
 - 拒绝过期申请允许；批准过期基线失败（409 `BASELINE_EXPIRED`）。
 
-实施状态独立：`not_started / in_progress / waiting_scheduling / completed`。批准 accept/reduce 为 `not_started`，批准 defer 为 `waiting_scheduling`；批准本身不会变成 `completed`。`completed` 要求结构化需求验收为 `accepted`、实施提交非空且与复扫提交一致、复扫与基线可比（规则/解析器一致）、至少一条 `passed` 测试证据且无失败证据；复扫覆盖受限时还需人工复核通过。
+实施状态独立：`not_started / in_progress / waiting_scheduling / completed`。批准 accept/reduce 为 `not_started`，批准 defer 为 `waiting_scheduling`；批准本身不会变成 `completed`。延期待办获批后为 `pending`，由项目成员调用排期接口写入 `scheduledAt` 与 `scheduledBy` 后变为 `scheduled`；在正式排期前，延期事项不能进入正常实施流程。`completed` 要求结构化需求验收为 `accepted`、实施提交非空且与复扫提交一致、复扫与基线可比（规则/解析器一致）、至少一条 `passed` 测试证据且无失败证据；复扫覆盖受限时还需人工复核通过。
 
 ## 5. 原子审批与幂等
 
@@ -82,6 +82,8 @@
 - 旧页面使用旧的 `submissionId`/快照重试，只能命中该旧提交的历史决策，不能批准重新提交的新版本。
 - 同申请并发批准：最多发布一次；同基线两项变更并发批准：一个发布后另一个报 `BASELINE_EXPIRED`。
 - 原手动发布计划导致的基线过期也会被识别（比较 `MAX(version)` 与冻结基线）。
+
+延期待办排期使用 `PATCH /api/projects/:projectId/change-requests/:changeId/deferred-items/:deferredItemId`，请求体为 `{scheduledAt}`。只有已批准申请的延期待办可以排期；按 `id` 与 `change_request_id` 定位，跨项目或跨申请返回 404。项目成员才能排期，排期人写入 `scheduled_by`。时间接受有效日期或 ISO 时间并统一存为 ISO；同一时间重复请求按幂等重放返回原记录，不同时间返回 409 `STATE_CONFLICT`，不会覆盖已有排期记录。排期只更新待办状态，不自动发布计划版本；排期后实施接口才允许记录非 `waiting_scheduling` 的状态。
 
 并发测试使用两个独立进程（`test/approve-worker.ts`）竞争同一 SQLite 文件，不是对同步函数 `Promise.all` 伪造并发。
 
@@ -116,6 +118,8 @@
 | `GET` | `.../:changeId/submissions` | 提交历史 |
 | `POST` | `/api/projects/:projectId/change-requests/:changeId/decisions` | 审批（体：`{decision, comment?, idempotencyKey, submissionId, expectedSnapshotHash}`） |
 | `GET` | `.../:changeId/decisions` | 决策历史 |
+| `GET` | `.../:changeId/deferred-items` | 延期待办列表 |
+| `PATCH` | `.../:changeId/deferred-items/:deferredItemId` | 正式排期（体：`{scheduledAt}`） |
 | `POST` | `/api/projects/:projectId/change-requests/:changeId/implementation-checks` | 追加一条实施检查版本（体含 `submissionId`、`status`、结构化 `requirementAcceptance`、可选 `coverageReview` 与 `evidence`） |
 | `GET` | `.../:changeId/implementation-checks` | 实施检查列表 |
 | `GET` | `/api/projects/:projectId/change-requests/:changeId/report?submissionId=&implementationCheckId=` | 报告 |
@@ -153,24 +157,24 @@ GET  /api/projects/:id/change-requests/:cid/report
 npm run demo:d -w @archguard/api
 ```
 
-演示顺序：v1 → 创建并提交申请 → 提交第二项旧基线申请 → 批准第一项得到 v2 → 重复请求不新增版本 → 旧基线申请批准失败（`BASELINE_EXPIRED`）→ 拒绝申请不改计划 → 延期待办 → 查询报告。脚本默认使用临时数据库；如要复用指定目录，启动前设置 `ARCHGUARD_DATA_DIR`。演示令牌是脚本内置的占位串（`demo-member-token` / `demo-approver-token`），不是真实密钥。
+演示顺序：v1 → 创建并提交申请 → 提交第二项旧基线申请 → 批准第一项得到 v2 → 重复请求不新增版本 → 旧基线申请批准失败（`BASELINE_EXPIRED`）→ 拒绝申请不改计划 → 延期待办并正式排期 → 查询报告。脚本默认使用临时数据库；如要复用指定目录，启动前设置 `ARCHGUARD_DATA_DIR`。演示令牌是脚本内置的占位串（`demo-member-token` / `demo-approver-token`），不是真实密钥。
 
 ## 10. 实际测试结果
 
-2026-12-09 本机（Node v22）：
+2026-12-10 本机（Node v26）：
 
 ```text
 npm run check  通过（api + web 类型检查）
-npm test       通过（11 个测试文件、63 项测试，0 失败）
+npm test       通过（11 个测试文件、64 项测试，0 失败，2 项 Windows 专用用例跳过）
 npm run build  通过
 ```
 
-测试覆盖：默认确定性分析/方案适配器、分析确认、提交快照摘要、真实旧库迁移（旧 `implementation_checks` 重建、绑定列补齐）、跨项目引用与越权、草稿修订冲突与原子 409、未确认映射/缺估算/伪造 metrics 拒绝、v2 基线更新后旧 v1 分析与方案不能提交、提交与草稿修改的多进程并发竞争、审批强制 `submissionId`+`snapshotHash`、完成态门禁、跨仓库复扫不可比、实施检查追加版本不覆盖历史、幂等重试、同基线并发审批、事务回滚、重启恢复、历史报告稳定，以及真实 HTTP 集成中的身份读取、提交、审批和报告。
+测试覆盖：默认确定性分析/方案适配器、分析确认、提交快照摘要、真实旧库迁移（旧 `implementation_checks` 重建、绑定列补齐）、跨项目引用与越权、草稿修订冲突与原子 409、未确认映射/缺估算/伪造 metrics 拒绝、v2 基线更新后旧 v1 分析与方案不能提交、提交与草稿修改的多进程并发竞争、审批强制 `submissionId`+`snapshotHash`、完成态门禁、跨仓库复扫不可比、实施检查追加版本不覆盖历史、延期待办在排期前禁止实施、正式排期记录排期人与幂等重放、幂等重试、同基线并发审批、事务回滚、重启恢复、历史报告稳定，以及真实 HTTP 集成中的身份读取、提交、审批、延期排期和报告。
 
 ## 11. 已知限制与剩余集成事项
 
 - 默认 provider 已接入确定性 `AnalysisAdapter` / `ScenarioAdapter`，复用现有影响分析和排程重算；`ARCHGUARD_ENABLE_DEMO_FIXTURES=1` 可继续启用测试夹具。
 - 演示令牌 `ARCHGUARD_ACTORS_JSON` 是课程演示的最小身份机制，不是完整 SSO/注册体系；生产需要替换为真实身份系统。
-- 延期待办只生成待办，不创建内容相同的计划版本；当前没有“正式排期”接口，`scheduled_at` 尚无可写入口，延期事项在排期前保持 `waiting_scheduling`。A/E 若需要，可按文档中的 `deferred_items` 结构补充排期接口。
+- 延期待办可以正式排期并记录排期人，但排期不会自动创建或发布计划版本；如要把未来暂估转为正式基线，仍需通过计划模块发布新版本。当前没有取消排期或改期的独立记录，重复排期只接受同一时间，避免静默覆盖历史。
 - 复扫比较复用现有 `compareArchitecture`；规则版本、分层配置或解析器版本不一致时明确返回不可比原因，不会输出误导性的“问题已清零”。
 - 报告页面已提供 JSON 下载和浏览器打印；尚未直接生成 PDF/Word 文件。
