@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import type {
   Actor,
@@ -141,6 +142,10 @@ test('migrates legacy schema and survives repeated startup', () => {
     const project = first.createProject({ name: '旧库', repositoryUrl: 'https://github.com/example/old.git' })
     first.createPlan(project.id, buildPlan(requirements, csv))
     first.onModuleDestroy()
+    // 模拟升级前没有 scheduled_by 列的延期待办表。
+    const raw = new DatabaseSync(join(directory, 'archguard.sqlite'))
+    raw.exec('ALTER TABLE deferred_items DROP COLUMN scheduled_by')
+    raw.close()
     const second = new SqliteStore()
     assert.equal(second.listProjects().length, 1)
     assert.equal(second.listPlans(project.id).length, 1)
@@ -400,6 +405,44 @@ test('keeps deferred change waiting until scheduled', (t) => {
     () => store.saveImplementationCheck(projectId, deferChangeId, member, { submissionId: deferSubmission.id, status: 'in_progress' }),
     (error: Error & { code?: string }) => error.code === 'STATE_CONFLICT',
   )
+})
+
+test('schedules a deferred item, records the scheduler, and unblocks implementation', (t) => {
+  const { store, projectId, member, approver } = setup(t)
+  const { changeId, submission } = createPending(store, projectId, member, approver, 'defer')
+  const approved = decide(store, projectId, changeId, approver, submission, 'approved', 'key-defer-schedule', '延期')
+  const item = approved.deferredItem!
+  assert.equal(store.listDeferredItems(projectId, changeId).length, 1)
+
+  const scheduledAt = '2027-01-04T00:00:00.000Z'
+  const scheduled = store.scheduleDeferredItem(projectId, changeId, item.id, member, { scheduledAt })
+  assert.equal(scheduled.schedulingStatus, 'scheduled')
+  assert.equal(scheduled.scheduledAt, scheduledAt)
+  assert.equal(scheduled.scheduledBy, member.id)
+
+  // 同一时间重复排期按幂等处理，不产生新的排期记录。
+  assert.equal(store.scheduleDeferredItem(projectId, changeId, item.id, member, { scheduledAt }).id, item.id)
+  assert.throws(
+    () => store.scheduleDeferredItem(projectId, changeId, item.id, member, { scheduledAt: '2027-02-01T00:00:00.000Z' }),
+    (error: Error & { code?: string }) => error.code === 'STATE_CONFLICT',
+  )
+  assert.throws(
+    () => store.scheduleDeferredItem(projectId, changeId, item.id, member, { scheduledAt: 'not-a-date' }),
+    (error: Error & { code?: string }) => error.code === 'VALIDATION_ERROR',
+  )
+
+  const outsider: Actor = {
+    id: 'u-outsider', name: '外部成员', roles: new Set<'member' | 'approver'>(['member']),
+    projects: new Set([store.createProject({ name: '其他项目', repositoryUrl: 'https://github.com/example/other.git' }).id]),
+  }
+  assert.throws(
+    () => store.scheduleDeferredItem(projectId, changeId, item.id, outsider, { scheduledAt: '2027-03-01T00:00:00.000Z' }),
+    (error: Error & { code?: string }) => error.code === 'FORBIDDEN',
+  )
+
+  // 排期后才允许进入正常实施流程。
+  const check = store.saveImplementationCheck(projectId, changeId, member, { submissionId: submission.id, status: 'in_progress' })
+  assert.equal(check.status, 'in_progress')
 })
 
 test('report is stable, exposes missing evidence, and never leaks tokens', (t) => {

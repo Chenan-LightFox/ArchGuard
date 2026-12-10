@@ -131,6 +131,15 @@ function run(): void {
     })
     step('延期待办', { deferredItemId: deferred.deferredItem?.id, planCount: store.listPlans(project.id).length })
 
+    const scheduledDeferred = store.scheduleDeferredItem(project.id, deferChange.changeId, deferred.deferredItem!.id, member, {
+      scheduledAt: '2027-01-04T00:00:00.000Z',
+    })
+    step('延期事项正式排期', {
+      schedulingStatus: scheduledDeferred.schedulingStatus,
+      scheduledAt: scheduledDeferred.scheduledAt,
+      scheduledBy: scheduledDeferred.scheduledBy,
+    })
+
     const report = new ReportsController(store, actors).report(project.id, change.changeId, undefined, undefined, `Bearer ${memberToken}`)
     step('查询报告', { publishedPlanVersion: report.published.planVersion, limitations: report.limitations })
   } finally {

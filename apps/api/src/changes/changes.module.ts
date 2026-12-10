@@ -21,8 +21,10 @@ import type {
   ApprovalResult,
   ApprovalDecision,
   ConfirmAnalysisInput,
+  DeferredItem,
   ScenarioRevision,
   ScenarioInputSet,
+  ScheduleDeferredItemInput,
   SessionActor,
   UpdateChangeRequestInput,
 } from '@archguard/contracts'
@@ -109,6 +111,12 @@ function parseDecide(body: unknown): DecideInput {
     submissionId: input.submissionId,
     expectedSnapshotHash: input.expectedSnapshotHash,
   }
+}
+
+function parseSchedule(body: unknown): ScheduleDeferredItemInput {
+  const input = body as Partial<ScheduleDeferredItemInput> | null
+  if (typeof input?.scheduledAt !== 'string') fail('VALIDATION_ERROR', 400, '请提供 scheduledAt。')
+  return { scheduledAt: input.scheduledAt }
 }
 
 const scenarioKinds = ['accept', 'reduce', 'defer'] as const
@@ -345,6 +353,31 @@ export class ChangesController {
       this.store.authorizeMember(this.actors.resolve(authorization), projectId)
       return this.store.listDecisions(projectId, changeId)
     })
+  }
+
+  @Get(':changeId/deferred-items')
+  listDeferredItems(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('changeId', ParseUUIDPipe) changeId: string,
+    @Headers('authorization') authorization: string | undefined,
+  ): DeferredItem[] {
+    return this.run(() => {
+      this.store.authorizeMember(this.actors.resolve(authorization), projectId)
+      return this.store.listDeferredItems(projectId, changeId)
+    })
+  }
+
+  @Patch(':changeId/deferred-items/:deferredItemId')
+  scheduleDeferredItem(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('changeId', ParseUUIDPipe) changeId: string,
+    @Param('deferredItemId', ParseUUIDPipe) deferredItemId: string,
+    @Headers('authorization') authorization: string | undefined,
+    @Body() body: unknown,
+  ): DeferredItem {
+    return this.run(() => this.store.scheduleDeferredItem(
+      projectId, changeId, deferredItemId, this.actors.resolve(authorization), parseSchedule(body),
+    ))
   }
 }
 

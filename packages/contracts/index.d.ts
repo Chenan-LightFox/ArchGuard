@@ -428,6 +428,11 @@ export interface DeferredItem {
   schedulingStatus: 'pending' | 'scheduled'
   createdAt: string
   scheduledAt: string | null
+  scheduledBy: string | null
+}
+
+export interface ScheduleDeferredItemInput {
+  scheduledAt: string
 }
 
 export type ImplementationStatus = 'not_started' | 'in_progress' | 'waiting_scheduling' | 'completed'

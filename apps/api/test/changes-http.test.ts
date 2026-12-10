@@ -147,6 +147,62 @@ test('real HTTP integration: auth, submit, decide, and report', async (t) => {
     assert.equal(report.status, 200)
     assert.equal((report.body as unknown as { published: { planVersion: number } }).published.planVersion, 2)
     assert.ok(!JSON.stringify(report.body).includes('member-token'))
+
+    // 延期方案：批准后登记待办，正式排期后才能记录实施。
+    const deferredCreated = await request(base, `/api/projects/${project.id}/change-requests`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...auth('member-token') },
+      body: JSON.stringify({ title: '延期导出审计', description: '演示延期', basePlanVersion: 2, baseScanId: scan.id }),
+    })
+    assert.equal(deferredCreated.status, 201)
+    const deferredChangeId = deferredCreated.body.id as string
+    assert.equal((await request(base, `/api/projects/${project.id}/change-requests/${deferredChangeId}/analyses`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...auth('member-token') }, body: '{}',
+    })).status, 201)
+    const emptyScheme = (kind: string) => ({
+      kind, includedScope: ['REQ-07'], excludedScope: [], acceptanceCriteria: [], taskDiffs: [],
+      estimationInput: { source: 's', ruleVersion: 'v1', basis: 'b' },
+    })
+    assert.equal((await request(base, `/api/projects/${project.id}/change-requests/${deferredChangeId}/scenarios`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...auth('member-token') },
+      body: JSON.stringify({ accept: emptyScheme('accept'), reduce: emptyScheme('reduce'), defer: emptyScheme('defer') }),
+    })).status, 201)
+    const deferredSubmitted = await request(base, `/api/projects/${project.id}/change-requests/${deferredChangeId}/submit`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...auth('member-token') }, body: JSON.stringify({ selectedKind: 'defer' }),
+    })
+    assert.equal(deferredSubmitted.status, 200)
+    const deferredSubmission = deferredSubmitted.body as unknown as { id: string; snapshot: unknown; snapshotHash: string }
+    const deferredDecision = await request(base, `/api/projects/${project.id}/change-requests/${deferredChangeId}/decisions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...auth('approver-token') },
+      body: JSON.stringify({
+        decision: 'approved', idempotencyKey: 'http-defer', comment: '延后',
+        submissionId: deferredSubmission.id, expectedSnapshotHash: deferredSubmission.snapshotHash,
+      }),
+    })
+    assert.equal(deferredDecision.status, 200)
+    const deferredItem = (deferredDecision.body as unknown as { deferredItem: { id: string; schedulingStatus: string } }).deferredItem
+    assert.equal(deferredItem.schedulingStatus, 'pending')
+
+    const deferredList = await request(base, `/api/projects/${project.id}/change-requests/${deferredChangeId}/deferred-items`, { headers: auth('member-token') })
+    assert.equal(deferredList.status, 200)
+    assert.equal((deferredList.body as unknown as unknown[]).length, 1)
+
+    const scheduled = await request(base, `/api/projects/${project.id}/change-requests/${deferredChangeId}/deferred-items/${deferredItem.id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', ...auth('member-token') },
+      body: JSON.stringify({ scheduledAt: '2027-01-04T00:00:00.000Z' }),
+    })
+    assert.equal(scheduled.status, 200)
+    assert.equal((scheduled.body as unknown as { schedulingStatus: string }).schedulingStatus, 'scheduled')
+    assert.equal((scheduled.body as unknown as { scheduledBy: string }).scheduledBy, 'u-member')
+
+    const deferredReport = await request(base, `/api/projects/${project.id}/change-requests/${deferredChangeId}/report`, { headers: auth('member-token') })
+    assert.equal(deferredReport.status, 200)
+    assert.ok(!(deferredReport.body as unknown as { limitations: string[] }).limitations.some((line) => line.includes('尚未正式排期')))
+
+    const deferredImplementation = await request(base, `/api/projects/${project.id}/change-requests/${deferredChangeId}/implementation-checks`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...auth('member-token') },
+      body: JSON.stringify({ submissionId: deferredSubmission.id, status: 'in_progress' }),
+    })
+    assert.equal(deferredImplementation.status, 200)
   } finally {
     await app.close()
     rmSync(directory, { recursive: true, force: true })
