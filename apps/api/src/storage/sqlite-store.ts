@@ -21,6 +21,8 @@ import type {
   CreateChangeRequestInput,
   DecideInput,
   DeferredItem,
+  DeferredScheduleEvent,
+  ProjectDeferredItem,
   ArchitectureRules,
   ImplementationCheck,
   ImplementationCheckInput,
@@ -40,7 +42,7 @@ import type {
   ScheduleDeferredItemInput,
   UpdateChangeRequestInput,
 } from '@archguard/contracts'
-import type { Actor } from '../changes/actor'
+import { rolesInProject, type Actor } from '../changes/actor'
 import { fail } from '../changes/errors'
 import { recomputePlan } from '../plans/build-plan'
 import { compareArchitecture } from '../architecture/rules'
@@ -100,19 +102,21 @@ const analysisColumns = `
   baseline_scan_id AS baselineScanId, confirmed_mappings_json AS confirmedMappingsJson,
   impact_tasks_json AS impactTasksJson, impact_paths_json AS impactPathsJson,
   evidence_refs_json AS evidenceRefsJson, open_items_json AS openItemsJson,
-  confirmed_by AS confirmedBy, confirmed_at AS confirmedAt, created_at AS createdAt
+  confirmed_by AS confirmedBy, confirmed_at AS confirmedAt, ai_review_json AS aiReviewJson,
+  created_at AS createdAt
 `
 
-type AnalysisRow = Omit<AnalysisRevision, 'confirmedMappings' | 'impactTasks' | 'impactPaths' | 'evidenceRefs' | 'openItems'> & {
+type AnalysisRow = Omit<AnalysisRevision, 'confirmedMappings' | 'impactTasks' | 'impactPaths' | 'evidenceRefs' | 'openItems' | 'aiReview'> & {
   confirmedMappingsJson: string
   impactTasksJson: string
   impactPathsJson: string
   evidenceRefsJson: string
   openItemsJson: string
+  aiReviewJson: string | null
 }
 
 function readAnalysis(row: AnalysisRow): AnalysisRevision {
-  const { confirmedMappingsJson, impactTasksJson, impactPathsJson, evidenceRefsJson, openItemsJson, ...rest } = row
+  const { confirmedMappingsJson, impactTasksJson, impactPathsJson, evidenceRefsJson, openItemsJson, aiReviewJson, ...rest } = row
   return {
     ...rest,
     confirmedMappings: JSON.parse(confirmedMappingsJson),
@@ -120,6 +124,7 @@ function readAnalysis(row: AnalysisRow): AnalysisRevision {
     impactPaths: JSON.parse(impactPathsJson),
     evidenceRefs: JSON.parse(evidenceRefsJson),
     openItems: JSON.parse(openItemsJson),
+    aiReview: aiReviewJson ? JSON.parse(aiReviewJson) : null,
   }
 }
 
@@ -175,10 +180,20 @@ type DeferredRow = Omit<DeferredItem, 'scope' | 'futureEstimate'> & {
   futureEstimateJson: string | null
 }
 
-function readDeferred(row: DeferredRow): DeferredItem {
+function readDeferred(row: DeferredRow, scheduleHistory: DeferredScheduleEvent[]): DeferredItem {
   const { scopeJson, futureEstimateJson, ...rest } = row
-  return { ...rest, scope: JSON.parse(scopeJson), futureEstimate: futureEstimateJson === null ? null : JSON.parse(futureEstimateJson) }
+  return {
+    ...rest,
+    scope: JSON.parse(scopeJson),
+    futureEstimate: futureEstimateJson === null ? null : JSON.parse(futureEstimateJson),
+    scheduleHistory,
+  }
 }
+
+const scheduleEventColumns = `
+  id, scheduled_at AS scheduledAt, previous_scheduled_at AS previousScheduledAt, reason,
+  actor_id AS actorId, created_at AS createdAt
+`
 
 const evidenceColumns = `
   id, implementation_check_id AS implementationCheckId, revision, command,
@@ -227,6 +242,30 @@ export class SqliteStore {
       this.db.exec('BEGIN IMMEDIATE;')
       try {
         this.db.exec(`
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          display_name TEXT NOT NULL,
+          password_hash TEXT NOT NULL,
+          is_admin INTEGER NOT NULL DEFAULT 0,
+          disabled INTEGER NOT NULL DEFAULT 0,
+          password_changed_at TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS user_sessions (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id),
+          token_hash TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          absolute_expires_at TEXT NOT NULL,
+          revoked_at TEXT,
+          user_agent TEXT
+        );
+        CREATE INDEX IF NOT EXISTS user_sessions_user ON user_sessions(user_id, created_at DESC);
+
         CREATE TABLE IF NOT EXISTS projects (
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
@@ -314,6 +353,7 @@ export class SqliteStore {
           open_items_json TEXT NOT NULL,
           confirmed_by TEXT,
           confirmed_at TEXT,
+          ai_review_json TEXT,
           created_at TEXT NOT NULL,
           UNIQUE(change_request_id, revision)
         );
@@ -363,6 +403,17 @@ export class SqliteStore {
           request_fingerprint TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS project_members (
+          project_id TEXT NOT NULL REFERENCES projects(id),
+          user_id TEXT NOT NULL REFERENCES users(id),
+          roles_json TEXT NOT NULL,
+          added_by TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (project_id, user_id)
+        );
+        CREATE INDEX IF NOT EXISTS project_members_user ON project_members(user_id);
+
         CREATE TABLE IF NOT EXISTS deferred_items (
           id TEXT PRIMARY KEY,
           project_id TEXT NOT NULL REFERENCES projects(id),
@@ -377,6 +428,18 @@ export class SqliteStore {
           scheduled_at TEXT,
           scheduled_by TEXT
         );
+
+        CREATE TABLE IF NOT EXISTS deferred_schedule_events (
+          id TEXT PRIMARY KEY,
+          deferred_item_id TEXT NOT NULL REFERENCES deferred_items(id),
+          scheduled_at TEXT NOT NULL,
+          previous_scheduled_at TEXT,
+          reason TEXT,
+          actor_id TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS deferred_schedule_events_item
+          ON deferred_schedule_events(deferred_item_id, created_at);
 
         CREATE TABLE IF NOT EXISTS implementation_checks (
           id TEXT PRIMARY KEY,
@@ -469,9 +532,25 @@ export class SqliteStore {
         this.db.exec(`ALTER TABLE ${table} ADD COLUMN change_request_revision INTEGER NOT NULL DEFAULT 0`)
       }
     }
+    const analysisColumnsInfo = this.db.prepare('PRAGMA table_info(analysis_revisions)').all()
+    if (!analysisColumnsInfo.some((column) => column.name === 'ai_review_json')) {
+      this.db.exec('ALTER TABLE analysis_revisions ADD COLUMN ai_review_json TEXT')
+    }
     const deferredColumnsInfo = this.db.prepare('PRAGMA table_info(deferred_items)').all()
     if (!deferredColumnsInfo.some((column) => column.name === 'scheduled_by')) {
       this.db.exec('ALTER TABLE deferred_items ADD COLUMN scheduled_by TEXT')
+    }
+    // 旧版本已排期但没有排期记录的延期事项：补一条首次排期记录，历史从此只增不改。
+    const unrecorded = this.db.prepare(`
+      SELECT id, scheduled_at AS scheduledAt, scheduled_by AS scheduledBy FROM deferred_items d
+      WHERE scheduling_status = 'scheduled' AND scheduled_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM deferred_schedule_events e WHERE e.deferred_item_id = d.id)
+    `).all() as unknown as { id: string; scheduledAt: string; scheduledBy: string | null }[]
+    for (const item of unrecorded) {
+      this.db.prepare(`
+        INSERT INTO deferred_schedule_events (id, deferred_item_id, scheduled_at, previous_scheduled_at, reason, actor_id, created_at)
+        VALUES (?, ?, ?, NULL, NULL, ?, ?)
+      `).run(randomUUID(), item.id, item.scheduledAt, item.scheduledBy ?? 'unknown', item.scheduledAt)
     }
     const checkColumns = this.db.prepare('PRAGMA table_info(implementation_checks)').all()
     const isLegacy = checkColumns.length > 0 &&
@@ -515,6 +594,11 @@ export class SqliteStore {
 
   onModuleDestroy(): void {
     this.db.close()
+  }
+
+  /** 同一数据库连接，供账号与会话存储（AuthStore）在同一事务语义下使用。 */
+  connection(): DatabaseSync {
+    return this.db
   }
 
   ping(): void {
@@ -648,6 +732,7 @@ export class SqliteStore {
       this.db.prepare('DELETE FROM repository_scans WHERE project_id = ?').run(id)
       this.db.prepare('DELETE FROM scan_preflights WHERE project_id = ?').run(id)
       this.db.prepare('DELETE FROM plan_versions WHERE project_id = ?').run(id)
+      this.db.prepare('DELETE FROM project_members WHERE project_id = ?').run(id)
       const { changes } = this.db.prepare('DELETE FROM projects WHERE id = ?').run(id)
       this.db.exec('COMMIT')
       return changes > 0
@@ -798,8 +883,8 @@ export class SqliteStore {
   // ===== 角色 D：变更申请、分析、方案、提交、审批、实施 =====
 
   private requireActor(actor: Actor | undefined, projectId: string): Actor {
-    if (!actor) fail('NOT_AUTHENTICATED', 401, '缺少认证信息或演示令牌无效。')
-    if (actor.projects !== 'all' && !actor.projects.has(projectId)) {
+    if (!actor) fail('NOT_AUTHENTICATED', 401, '请先登录，或会话已过期。')
+    if (rolesInProject(actor, projectId).size === 0) {
       fail('FORBIDDEN', 403, '当前身份不是该项目成员。')
     }
     return actor
@@ -807,13 +892,13 @@ export class SqliteStore {
 
   private requireMember(actor: Actor | undefined, projectId: string): Actor {
     const member = this.requireActor(actor, projectId)
-    if (!member.roles.has('member')) fail('FORBIDDEN', 403, '当前身份没有项目成员权限。')
+    if (!rolesInProject(member, projectId).has('member')) fail('FORBIDDEN', 403, '当前身份没有项目成员权限。')
     return member
   }
 
   private requireApprover(actor: Actor | undefined, projectId: string): Actor {
     const approver = this.requireActor(actor, projectId)
-    if (!approver.roles.has('approver')) fail('FORBIDDEN', 403, '当前身份没有审批权限。')
+    if (!rolesInProject(approver, projectId).has('approver')) fail('FORBIDDEN', 403, '当前身份没有审批权限。')
     return approver
   }
 
@@ -949,10 +1034,19 @@ export class SqliteStore {
     return row ? readAnalysis(row) : undefined
   }
 
-  saveAnalysisRevision(projectId: string, changeId: string, actor: Actor | undefined, draft: AnalysisDraft): AnalysisRevision {
+  saveAnalysisRevision(
+    projectId: string,
+    changeId: string,
+    actor: Actor | undefined,
+    draft: AnalysisDraft,
+    expectedDraftRevision?: number,
+  ): AnalysisRevision {
     this.requireMember(actor, projectId)
     const changeRequest = this.requireChangeRequest(projectId, changeId)
     if (changeRequest.status !== 'draft') fail('STATE_CONFLICT', 409, '只有草稿状态的申请可以创建分析版本。')
+    if (expectedDraftRevision !== undefined && changeRequest.draftRevision !== expectedDraftRevision) {
+      fail('REVISION_CONFLICT', 409, '分析期间申请内容已更新，请基于最新修订重新分析。')
+    }
     if (draft.baselinePlanVersion !== changeRequest.basePlanVersion || draft.baselineScanId !== changeRequest.baseScanId) {
       fail('VALIDATION_ERROR', 400, '分析版本必须基于申请冻结的基线和扫描。')
     }
@@ -973,8 +1067,8 @@ export class SqliteStore {
       INSERT INTO analysis_revisions (
         id, change_request_id, change_request_revision, revision, baseline_plan_version, baseline_scan_id,
         confirmed_mappings_json, impact_tasks_json, impact_paths_json, evidence_refs_json,
-        open_items_json, confirmed_by, confirmed_at, created_at
-      ) SELECT ?, ?, ?, COALESCE(MAX(revision), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        open_items_json, confirmed_by, confirmed_at, ai_review_json, created_at
+      ) SELECT ?, ?, ?, COALESCE(MAX(revision), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         FROM analysis_revisions WHERE change_request_id = ?
       RETURNING revision
     `).get(
@@ -982,7 +1076,7 @@ export class SqliteStore {
       JSON.stringify(draft.confirmedMappings ?? {}), JSON.stringify(draft.impactTasks),
       JSON.stringify(draft.impactPaths ?? []), JSON.stringify(draft.evidenceRefs ?? []),
       JSON.stringify(draft.openItems ?? []), draft.confirmedBy ?? null,
-      draft.confirmedBy ? createdAt : null, createdAt, changeId,
+      draft.confirmedBy ? createdAt : null, draft.aiReview ? JSON.stringify(draft.aiReview) : null, createdAt, changeId,
     ) as { revision: number }
     return readAnalysis(this.db.prepare(`SELECT ${analysisColumns} FROM analysis_revisions WHERE id = ?`).get(id) as AnalysisRow)
   }
@@ -1227,7 +1321,7 @@ export class SqliteStore {
     return {
       decision: row,
       publishedPlan,
-      deferredItem: deferredItem ? readDeferred(deferredItem) : null,
+      deferredItem: deferredItem ? this.readDeferredItem(deferredItem) : null,
     }
   }
 
@@ -1410,12 +1504,34 @@ export class SqliteStore {
       .get(submissionId) as ApprovalDecision | undefined
   }
 
+  private readDeferredItem(row: DeferredRow): DeferredItem {
+    const history = this.db.prepare(`
+      SELECT ${scheduleEventColumns} FROM deferred_schedule_events WHERE deferred_item_id = ? ORDER BY created_at, rowid
+    `).all(row.id) as unknown as DeferredScheduleEvent[]
+    return readDeferred(row, history)
+  }
+
+  /** 项目内所有延期事项，未排期的排在前面，供排期看板使用。 */
+  listProjectDeferredItems(projectId: string, actor: Actor | undefined, status?: 'pending' | 'scheduled'): ProjectDeferredItem[] {
+    this.requireMember(actor, projectId)
+    const rows = this.db.prepare(`
+      SELECT d.id, d.project_id AS projectId, d.change_request_id AS changeRequestId, d.submission_id AS submissionId,
+        d.decision_id AS decisionId, d.scope_json AS scopeJson, d.future_estimate_json AS futureEstimateJson,
+        d.priority, d.scheduling_status AS schedulingStatus, d.created_at AS createdAt, d.scheduled_at AS scheduledAt,
+        d.scheduled_by AS scheduledBy, c.title AS changeRequestTitle
+      FROM deferred_items d JOIN change_requests c ON c.id = d.change_request_id
+      WHERE d.project_id = ? AND (? IS NULL OR d.scheduling_status = ?)
+      ORDER BY CASE d.scheduling_status WHEN 'pending' THEN 0 ELSE 1 END, d.created_at DESC, d.id
+    `).all(projectId, status ?? null, status ?? null) as unknown as (DeferredRow & { changeRequestTitle: string })[]
+    return rows.map(({ changeRequestTitle, ...row }) => ({ ...this.readDeferredItem(row), changeRequestTitle }))
+  }
+
   getDeferredItem(projectId: string, changeId: string, deferredItemId: string): DeferredItem | undefined {
     this.requireChangeRequest(projectId, changeId)
     const row = this.db.prepare(`
       SELECT ${deferredColumns} FROM deferred_items WHERE change_request_id = ? AND id = ?
     `).get(changeId, deferredItemId) as DeferredRow | undefined
-    return row ? readDeferred(row) : undefined
+    return row ? this.readDeferredItem(row) : undefined
   }
 
   listDeferredItems(projectId: string, changeId: string): DeferredItem[] {
@@ -1424,7 +1540,7 @@ export class SqliteStore {
       SELECT ${deferredColumns} FROM deferred_items
       WHERE change_request_id = ? ORDER BY created_at DESC, id
     `).all(changeId) as unknown as DeferredRow[]
-    return rows.map(readDeferred)
+    return rows.map((row) => this.readDeferredItem(row))
   }
 
   scheduleDeferredItem(
@@ -1445,26 +1561,38 @@ export class SqliteStore {
     if (!Number.isFinite(timestamp)) fail('VALIDATION_ERROR', 400, '排期时间必须是有效的日期或时间。')
     const scheduledAt = new Date(timestamp).toISOString()
 
-    const row = this.db.prepare(`
-      SELECT ${deferredColumns} FROM deferred_items WHERE change_request_id = ? AND id = ?
-    `).get(changeId, deferredItemId) as DeferredRow | undefined
-    if (!row) fail('NOT_FOUND', 404, '找不到该延期待办。')
-    const item = readDeferred(row)
-    if (item.schedulingStatus === 'scheduled') {
-      // 同一时间的重复请求按幂等重放处理；不同时间不能覆盖已有排期记录。
-      if (item.scheduledAt === scheduledAt) return item
-      fail('STATE_CONFLICT', 409, '该延期待办已经排期，不能覆盖已有排期时间。')
-    }
+    const reason = typeof input?.reason === 'string' ? input.reason.trim() : ''
+    if (reason.length > 500) fail('VALIDATION_ERROR', 400, '改期原因不能超过 500 个字符。')
 
-    const { changes } = this.db.prepare(`
-      UPDATE deferred_items
-      SET scheduling_status = 'scheduled', scheduled_at = ?, scheduled_by = ?
-      WHERE id = ? AND change_request_id = ? AND scheduling_status = 'pending'
-    `).run(scheduledAt, member.id, deferredItemId, changeId)
-    if (changes !== 1) {
-      const current = this.getDeferredItem(projectId, changeId, deferredItemId)
-      if (current?.scheduledAt === scheduledAt) return current
-      fail('STATE_CONFLICT', 409, '延期待办状态已变化，请刷新后重试。')
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const row = this.db.prepare(`
+        SELECT ${deferredColumns} FROM deferred_items WHERE change_request_id = ? AND id = ?
+      `).get(changeId, deferredItemId) as DeferredRow | undefined
+      if (!row) fail('NOT_FOUND', 404, '找不到该延期待办。')
+      const previous = row.schedulingStatus === 'scheduled' ? row.scheduledAt : null
+      if (previous === scheduledAt) {
+        // 同一时间的重复请求按幂等重放处理，不新增记录。
+        this.db.exec('COMMIT')
+        return this.getDeferredItem(projectId, changeId, deferredItemId)!
+      }
+      if (previous && !reason) {
+        fail('STATE_CONFLICT', 409, '该延期待办已经排期；改期需要填写原因，原排期会保留在排期记录中。')
+      }
+      const now = new Date().toISOString()
+      this.db.prepare(`
+        UPDATE deferred_items
+        SET scheduling_status = 'scheduled', scheduled_at = ?, scheduled_by = ?
+        WHERE id = ? AND change_request_id = ?
+      `).run(scheduledAt, member.id, deferredItemId, changeId)
+      this.db.prepare(`
+        INSERT INTO deferred_schedule_events (id, deferred_item_id, scheduled_at, previous_scheduled_at, reason, actor_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(randomUUID(), deferredItemId, scheduledAt, previous, reason || null, member.id, now)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
     }
     return this.getDeferredItem(projectId, changeId, deferredItemId)!
   }

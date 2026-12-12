@@ -9,7 +9,10 @@ import { LlmModule } from './llm/llm.module'
 import { ChangesModule } from './changes/changes.module'
 import { ImplementationModule } from './implementation/implementation.module'
 import { ReportsModule } from './reports/reports.module'
+import { AuthModule } from './auth/auth.module'
+import { Public } from './auth/auth.guard'
 
+@Public()
 @Controller('health')
 class HealthController {
   constructor(@Inject(SqliteStore) private readonly store: SqliteStore) {}
@@ -22,7 +25,7 @@ class HealthController {
 }
 
 @Module({
-  imports: [StorageModule, ProjectsModule, ScansModule, PlansModule, LlmModule, ChangesModule, ImplementationModule, ReportsModule],
+  imports: [StorageModule, AuthModule, ProjectsModule, ScansModule, PlansModule, LlmModule, ChangesModule, ImplementationModule, ReportsModule],
   controllers: [HealthController],
 })
 export class AppModule {}

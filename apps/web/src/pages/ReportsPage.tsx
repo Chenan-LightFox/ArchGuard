@@ -21,7 +21,6 @@ const acceptanceLabels: Record<AcceptanceVerdict, string> = {
 
 export function ReportsPage({ project }: { project: Project }) {
   const session = useActorSession()
-  const [tokenDraft, setTokenDraft] = useState(session.token)
   const [changes, setChanges] = useState<ChangeRequest[]>([])
   const [scans, setScans] = useState<RepositoryScan[]>([])
   const [selectedId, setSelectedId] = useState('')
@@ -180,20 +179,7 @@ export function ReportsPage({ project }: { project: Project }) {
     URL.revokeObjectURL(url)
   }
 
-  if (!session.actor) {
-    return (
-      <section className="card">
-        <h2>身份验证</h2>
-        <p className="muted">实施检查和报告接口需要项目成员令牌。令牌只保存在当前浏览器会话。</p>
-        <form onSubmit={(event) => { event.preventDefault(); void session.login(tokenDraft) }}>
-          <label htmlFor="report-token">身份令牌</label>
-          <input id="report-token" type="password" value={tokenDraft} onChange={(event) => setTokenDraft(event.target.value)} />
-          <button className="primary" disabled={session.busy}>{session.busy ? '验证中…' : '进入实施工作区'}</button>
-          {session.error && <p className="error" role="alert">{session.error}</p>}
-        </form>
-      </section>
-    )
-  }
+  if (!session.actor) return null
 
   const selectedChange = changes.find((item) => item.id === selectedId)
   const latestCheck = checks.find((item) => item.id === checkId) ?? checks[0]
@@ -207,7 +193,6 @@ export function ReportsPage({ project }: { project: Project }) {
           <h2>已通过变更</h2>
           <span className="status">{session.actor.name}</span>
         </div>
-        <button className="secondary" onClick={session.logout}>切换身份</button>
         <ul className="item-list approval-list">
           {changes.map((item) => <li className="project-row" key={item.id}>
             <button className="project-item" aria-pressed={item.id === selectedId}

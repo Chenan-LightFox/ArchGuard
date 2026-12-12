@@ -7,10 +7,12 @@ import {
   HttpStatus,
   Inject,
   Module,
+  Optional,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
 } from '@nestjs/common'
 import type {
   AnalysisRevision,
@@ -22,6 +24,8 @@ import type {
   ApprovalDecision,
   ConfirmAnalysisInput,
   DeferredItem,
+  ProjectDeferredItem,
+  ScenarioDraft,
   ScenarioRevision,
   ScenarioInputSet,
   ScheduleDeferredItemInput,
@@ -30,14 +34,31 @@ import type {
 } from '@archguard/contracts'
 import type { AnalysisAdapter, AnalysisContext, ScenarioAdapter } from './adapters'
 import { ANALYSIS_ADAPTER, SCENARIO_ADAPTER } from './adapters'
-import { ActorResolver } from './actor'
+import { ActorResolver, toSessionActor } from './actor'
 import { createFixtureAdapters } from './fixture-adapters'
-import { createProductionAdapters } from './production-adapters'
+import { createProductionAdapters, normalizeScenarioInputs } from './production-adapters'
 import { fail, toHttpException } from './errors'
 import { SqliteStore } from '../storage/sqlite-store'
 import { StorageModule } from '../storage/storage.module'
 import { ChangeAnalysesController } from './change-analyses.controller'
-import { LlmModule } from '../llm/llm.module'
+import { LlmGateway, LlmModule, OpenAiCompatibleProvider } from '../llm/llm.module'
+import {
+  aiReviewOpenItems,
+  reviewChangeImpact,
+  toAnalysisAiReview,
+  type ImpactReviewInput,
+  type ImpactReviewOutcome,
+} from './ai-impact-review'
+
+export const AI_IMPACT_REVIEWER = Symbol('AI_IMPACT_REVIEWER')
+
+/** 变更申请状态机使用的 AI 复核入口；未注入时 AI 复核不可用，确定性分析不受影响。 */
+export interface AiImpactReviewer {
+  configured(): boolean
+  review(input: ImpactReviewInput): Promise<ImpactReviewOutcome>
+}
+
+const MAX_OPEN_ITEMS = 200
 
 export { parseAiReview } from './change-analyses.controller'
 
@@ -49,13 +70,8 @@ export class SessionController {
   current(@Headers('authorization') authorization: string | undefined): SessionActor {
     try {
       const actor = this.actors.resolve(authorization)
-      if (!actor) fail('NOT_AUTHENTICATED', 401, '请提供有效的身份令牌。')
-      return {
-        id: actor.id,
-        name: actor.name,
-        roles: [...actor.roles],
-        projects: actor.projects === 'all' ? 'all' : [...actor.projects],
-      }
+      if (!actor) fail('NOT_AUTHENTICATED', 401, '请先登录，或会话已过期。')
+      return toSessionActor(actor)
     } catch (error) {
       throw toHttpException(error)
     }
@@ -116,11 +132,22 @@ function parseDecide(body: unknown): DecideInput {
 function parseSchedule(body: unknown): ScheduleDeferredItemInput {
   const input = body as Partial<ScheduleDeferredItemInput> | null
   if (typeof input?.scheduledAt !== 'string') fail('VALIDATION_ERROR', 400, '请提供 scheduledAt。')
-  return { scheduledAt: input.scheduledAt }
+  if (input.reason !== undefined && input.reason !== null && typeof input.reason !== 'string') {
+    fail('VALIDATION_ERROR', 400, '改期原因必须是文本。')
+  }
+  return { scheduledAt: input.scheduledAt, reason: typeof input.reason === 'string' ? input.reason : undefined }
+}
+
+function parseCreateAnalysis(body: unknown): { aiReview: boolean } {
+  if (body === undefined || body === null) return { aiReview: false }
+  if (typeof body !== 'object' || Array.isArray(body)) fail('VALIDATION_ERROR', 400, '分析请求体应为对象。')
+  const value = (body as { aiReview?: unknown }).aiReview
+  if (value !== undefined && typeof value !== 'boolean') fail('VALIDATION_ERROR', 400, 'aiReview 必须为布尔值。')
+  return { aiReview: value === true }
 }
 
 const scenarioKinds = ['accept', 'reduce', 'defer'] as const
-const scenarioInputKeys = ['kind', 'includedScope', 'excludedScope', 'acceptanceCriteria', 'taskDiffs', 'estimationInput']
+const scenarioInputKeys = ['kind', 'includedScope', 'excludedScope', 'acceptanceCriteria', 'taskDiffs', 'tasksCsv', 'estimationInput']
 
 function parseScenarioInputSet(body: unknown): ScenarioInputSet {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
@@ -152,6 +179,7 @@ export class ChangesController {
     @Inject(ActorResolver) private readonly actors: ActorResolver,
     @Inject(ANALYSIS_ADAPTER) private readonly analysisAdapter: AnalysisAdapter,
     @Inject(SCENARIO_ADAPTER) private readonly scenarioAdapter: ScenarioAdapter,
+    @Optional() @Inject(AI_IMPACT_REVIEWER) private readonly aiReviewer?: AiImpactReviewer,
   ) {}
 
   private run<T>(callback: () => T): T {
@@ -160,6 +188,18 @@ export class ChangesController {
     } catch (error) {
       throw toHttpException(error)
     }
+  }
+
+  private computeScenarios(projectId: string, changeId: string, authorization: string | undefined, body: unknown):
+    { context: AnalysisContext; draft: ScenarioDraft } {
+    const changeRequest = this.store.getChangeRequest(projectId, changeId)
+    if (!changeRequest) fail('NOT_FOUND', 404, '找不到该变更申请。')
+    const context = this.analysisContext(projectId, changeRequest, authorization)
+    const analysis = this.store.listAnalysisRevisions(projectId, changeId)[0]
+    if (!analysis) fail('STATE_CONFLICT', 409, '请先创建分析版本。')
+    const input = normalizeScenarioInputs(context.baselinePlan, parseScenarioInputSet(body))
+    const draft = this.scenarioAdapter.compute({ ...context, analysis, existingScenarios: this.store.listScenarioRevisions(projectId, changeId) }, input)
+    return { context, draft }
   }
 
   private analysisContext(projectId: string, changeRequest: ChangeRequest, actorHeader: string | undefined): AnalysisContext {
@@ -220,19 +260,46 @@ export class ChangesController {
 
   @Post(':changeId/analyses')
   @HttpCode(HttpStatus.CREATED)
-  addAnalysis(
+  async addAnalysis(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
     @Headers('authorization') authorization: string | undefined,
     @Body() body: unknown,
-  ): AnalysisRevision {
-    return this.run(() => {
+  ): Promise<AnalysisRevision> {
+    try {
+      const options = parseCreateAnalysis(body)
       const changeRequest = this.store.getChangeRequest(projectId, changeId)
       if (!changeRequest) fail('NOT_FOUND', 404, '找不到该变更申请。')
       const context = this.analysisContext(projectId, changeRequest, authorization)
-      const draft = this.analysisAdapter.analyze(context, body)
-      return this.store.saveAnalysisRevision(projectId, changeId, context.actor, draft)
-    })
+      if (changeRequest.status !== 'draft') fail('STATE_CONFLICT', 409, '只有草稿状态的申请可以创建分析版本。')
+      let draft = this.analysisAdapter.analyze(context, body)
+      if (options.aiReview) {
+        if (!this.aiReviewer?.configured()) {
+          fail('NOT_READY', 503, '请先在「LLM 设置」配置 API Key 后再使用 AI 复核。')
+        }
+        if (!context.baselinePlan || !context.baselineScan?.result) {
+          fail('NOT_FOUND', 404, '找不到变更申请的基线计划或扫描结果，无法进行 AI 复核。')
+        }
+        const outcome = await this.aiReviewer.review({
+          description: changeRequest.description,
+          scanId: changeRequest.baseScanId,
+          planVersion: changeRequest.basePlanVersion,
+          scan: context.baselineScan.result,
+          plan: { ...context.baselinePlan, version: changeRequest.basePlanVersion, createdAt: changeRequest.createdAt },
+        })
+        const review = toAnalysisAiReview(outcome, context.actor.id)
+        const room = Math.max(0, MAX_OPEN_ITEMS - draft.openItems.length)
+        draft = {
+          ...draft,
+          aiReview: review,
+          openItems: [...new Set([...draft.openItems, ...aiReviewOpenItems(review).slice(0, room)])],
+        }
+      }
+      // AI 复核期间申请可能被修改：按开始分析时的修订号保存，变化则拒绝，避免旧分析绑定新修订。
+      return this.store.saveAnalysisRevision(projectId, changeId, context.actor, draft, changeRequest.draftRevision)
+    } catch (error) {
+      throw toHttpException(error)
+    }
   }
 
   @Get(':changeId/analyses')
@@ -280,15 +347,21 @@ export class ChangesController {
     @Body() body: unknown,
   ): ScenarioRevision {
     return this.run(() => {
-      const changeRequest = this.store.getChangeRequest(projectId, changeId)
-      if (!changeRequest) fail('NOT_FOUND', 404, '找不到该变更申请。')
-      const context = this.analysisContext(projectId, changeRequest, authorization)
-      const analysis = this.store.listAnalysisRevisions(projectId, changeId)[0]
-      if (!analysis) fail('STATE_CONFLICT', 409, '请先创建分析版本。')
-      const input = parseScenarioInputSet(body)
-      const draft = this.scenarioAdapter.compute({ ...context, analysis, existingScenarios: this.store.listScenarioRevisions(projectId, changeId) }, input)
+      const { context, draft } = this.computeScenarios(projectId, changeId, authorization, body)
       return this.store.saveScenarioRevision(projectId, changeId, context.actor, draft)
     })
+  }
+
+  /** 只计算不保存：页面可先比较三个方案的工时、成本和工期，再决定是否保存为方案版本。 */
+  @Post(':changeId/scenarios/preview')
+  @HttpCode(HttpStatus.OK)
+  previewScenarios(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('changeId', ParseUUIDPipe) changeId: string,
+    @Headers('authorization') authorization: string | undefined,
+    @Body() body: unknown,
+  ): ScenarioDraft {
+    return this.run(() => this.computeScenarios(projectId, changeId, authorization, body).draft)
   }
 
   @Get(':changeId/scenarios')
@@ -381,11 +454,43 @@ export class ChangesController {
   }
 }
 
+/** 项目级延期事项列表：集中查看待排期和已排期事项。 */
+@Controller('projects/:projectId/deferred-items')
+export class ProjectDeferredItemsController {
+  constructor(
+    @Inject(SqliteStore) private readonly store: SqliteStore,
+    @Inject(ActorResolver) private readonly actors: ActorResolver,
+  ) {}
+
+  @Get()
+  list(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Headers('authorization') authorization: string | undefined,
+    @Query('status') status: string | undefined,
+  ): ProjectDeferredItem[] {
+    try {
+      if (status !== undefined && status !== 'pending' && status !== 'scheduled') {
+        fail('VALIDATION_ERROR', 400, 'status 只能是 pending 或 scheduled。')
+      }
+      return this.store.listProjectDeferredItems(projectId, this.actors.resolve(authorization), status)
+    } catch (error) {
+      throw toHttpException(error)
+    }
+  }
+}
+
 @Module({
   imports: [StorageModule, LlmModule],
-  controllers: [ChangesController, ChangeAnalysesController, SessionController],
+  controllers: [ChangesController, ChangeAnalysesController, SessionController, ProjectDeferredItemsController],
   providers: [
-    ActorResolver,
+    {
+      provide: AI_IMPACT_REVIEWER,
+      inject: [LlmGateway, OpenAiCompatibleProvider],
+      useFactory: (llm: LlmGateway, provider: OpenAiCompatibleProvider): AiImpactReviewer => ({
+        configured: () => llm.status().configured,
+        review: (input) => reviewChangeImpact(llm, provider, input),
+      }),
+    },
     {
       provide: ANALYSIS_ADAPTER,
       useFactory: () => process.env.ARCHGUARD_ENABLE_DEMO_FIXTURES === '1'
@@ -399,6 +504,5 @@ export class ChangesController {
         : createProductionAdapters().scenario,
     },
   ],
-  exports: [ActorResolver],
 })
 export class ChangesModule {}

@@ -70,7 +70,7 @@ const scenarios: ScenarioInputSet = {
   },
 }
 
-test('default adapters complete analysis, confirmation, scenarios and snapshot approval flow', () => {
+test('default adapters complete analysis, confirmation, scenarios and snapshot approval flow', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'archguard-change-ui-'))
   process.env.ARCHGUARD_DATA_DIR = directory
   const store = new SqliteStore()
@@ -95,7 +95,7 @@ test('default adapters complete analysis, confirmation, scenarios and snapshot a
     const change = changes.create(project.id, 'Bearer member-token', {
       title: '修改导出服务', description: '修改导出服务并验证审计记录', basePlanVersion: 1, baseScanId: scan.id,
     })
-    const analysis = changes.addAnalysis(project.id, change.id, 'Bearer member-token', {})
+    const analysis = await changes.addAnalysis(project.id, change.id, 'Bearer member-token', {})
     assert.equal(analysis.confirmedBy, null)
     assert.ok(analysis.impactTasks.some((task) => task.taskId === 'T1'))
     const confirmed = changes.confirmAnalysis(project.id, change.id, analysis.id, 'Bearer member-token', {

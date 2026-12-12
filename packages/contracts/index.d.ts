@@ -249,7 +249,26 @@ export interface AnalysisRevision {
   openItems: string[]
   confirmedBy: string | null
   confirmedAt: string | null
+  /** AI 复核结果；未请求 AI 复核或旧版本数据为 null。 */
+  aiReview: AnalysisAiReview | null
   createdAt: string
+}
+
+export interface AnalysisAiVerdict {
+  taskId: string
+  verdict: AiImpactVerdict
+  rationale: string
+}
+
+export interface AnalysisAiReview {
+  reviewedAt: string
+  reviewedBy: string
+  /** 提交给模型的项目资料是否完整；不完整时不会采纳新需求建议。 */
+  inventoryComplete: boolean
+  candidates: AnalysisAiVerdict[]
+  upstreamTasks: AnalysisAiVerdict[]
+  newRequirements: AiNewRequirement[]
+  warnings: string[]
 }
 
 export interface AnalysisDraft {
@@ -261,6 +280,12 @@ export interface AnalysisDraft {
   evidenceRefs: string[]
   openItems: string[]
   confirmedBy: string | null
+  aiReview?: AnalysisAiReview | null
+}
+
+export interface CreateAnalysisInput {
+  /** 在确定性影响分析之后调用已配置的 LLM 复核，并把需要人工核实的结论列入待确认事项。 */
+  aiReview?: boolean
 }
 
 export type ScenarioKind = 'accept' | 'reduce' | 'defer'
@@ -322,6 +347,11 @@ export interface ScenarioInput {
   excludedScope: string[]
   acceptanceCriteria: string[]
   taskDiffs: ScenarioTaskDiff[]
+  /**
+   * 与 taskDiffs 二选一：该方案完整的任务 CSV（与计划导入同一表头）。
+   * 服务端按基线计划换算成任务差异后再计算；延期方案的 CSV 表示未来要做的任务。
+   */
+  tasksCsv?: string
   estimationInput: ScenarioEstimationInput
 }
 
@@ -380,11 +410,99 @@ export interface ConfirmAnalysisInput {
   acknowledgedOpenItems: string[]
 }
 
+export type ProjectRole = 'member' | 'approver' | 'owner'
+
 export interface SessionActor {
   id: string
   name: string
-  roles: ('member' | 'approver')[]
+  /** 所有项目角色的并集，兼容旧页面；按项目判断权限请用 projectRoles。 */
+  roles: ProjectRole[]
   projects: string[] | 'all'
+  /** 每个项目的角色；演示令牌按 projects 统一授予 roles。 */
+  projectRoles: Record<string, ProjectRole[]>
+  isAdmin: boolean
+  authKind: 'password' | 'demo-token'
+}
+
+export interface AuthStatus {
+  /** 尚无任何账号，需要用 API 控制台打印的初始化码创建第一个管理员。 */
+  setupRequired: boolean
+  /** 是否启用了 ARCHGUARD_ACTORS_JSON 演示令牌（仅开发与测试）。 */
+  demoTokensEnabled: boolean
+  sessionTtlHours: number
+}
+
+export interface LoginInput {
+  username: string
+  password: string
+}
+
+export interface SetupAdminInput {
+  setupCode: string
+  username: string
+  displayName: string
+  password: string
+}
+
+export interface LoginResult {
+  token: string
+  expiresAt: string
+  actor: SessionActor
+}
+
+export interface UserSession {
+  id: string
+  createdAt: string
+  lastSeenAt: string
+  expiresAt: string
+  userAgent: string | null
+  current: boolean
+}
+
+export interface ChangePasswordInput {
+  currentPassword: string
+  newPassword: string
+}
+
+export interface UserAccount {
+  id: string
+  username: string
+  displayName: string
+  isAdmin: boolean
+  disabled: boolean
+  createdAt: string
+  passwordChangedAt: string
+}
+
+export interface CreateUserInput {
+  username: string
+  displayName: string
+  password: string
+  isAdmin?: boolean
+}
+
+export interface UpdateUserInput {
+  displayName?: string
+  isAdmin?: boolean
+  disabled?: boolean
+  /** 管理员重置密码；会注销该用户的全部会话。 */
+  password?: string
+}
+
+export interface ProjectMember {
+  projectId: string
+  userId: string
+  username: string
+  displayName: string
+  roles: ProjectRole[]
+  disabled: boolean
+  addedBy: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SetProjectMemberInput {
+  roles: ProjectRole[]
 }
 
 export type ApprovalOutcome = 'approved' | 'rejected'
@@ -429,10 +547,27 @@ export interface DeferredItem {
   createdAt: string
   scheduledAt: string | null
   scheduledBy: string | null
+  /** 排期与改期记录，按时间先后排列；只增不改。 */
+  scheduleHistory: DeferredScheduleEvent[]
+}
+
+export interface DeferredScheduleEvent {
+  id: string
+  scheduledAt: string
+  previousScheduledAt: string | null
+  reason: string | null
+  actorId: string
+  createdAt: string
 }
 
 export interface ScheduleDeferredItemInput {
   scheduledAt: string
+  /** 已排期事项改期时必填；首次排期可省略。 */
+  reason?: string
+}
+
+export interface ProjectDeferredItem extends DeferredItem {
+  changeRequestTitle: string
 }
 
 export type ImplementationStatus = 'not_started' | 'in_progress' | 'waiting_scheduling' | 'completed'

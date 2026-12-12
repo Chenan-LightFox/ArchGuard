@@ -11,7 +11,15 @@
 - 未改动 A 的页面、B 的算法、C 的计算器或扫描核心；只对 `build-plan.ts` 做了“抽出可复用排程/成本函数”的最小重构，原有行为与测试保持不变。
 - B/C 的默认生产适配器已接入确定性分析、排程和三方案重算；显式注入未接通适配器时仍会返回 `NOT_READY`，不会使用假数据冒充成功。
 
-审批与发布、复扫与报告页面已经接入现有后端；本机自动测试覆盖默认分析与方案适配器、提交快照摘要、审批发布、延期待办排期、实施证据和报告。仍在页面外部完成的事项包括真实身份系统、延期事项排期的页面入口和真实仓库端到端演练。
+审批与发布、复扫与报告页面已经接入现有后端；本机自动测试覆盖默认分析与方案适配器、提交快照摘要、审批发布、延期待办排期、实施证据和报告。
+
+2026-12 补充：
+
+- 账号、会话与项目成员权限取代演示令牌成为默认身份机制（第 6 节）；演示令牌只保留给开发与测试。
+- 变更申请的分析版本可以附带 AI 复核（`POST .../analyses` 体 `{aiReview: true}`），复核结论写入 `analysis_revisions.ai_review_json` 并转成待确认事项。原 `/change-analyses` 流程与新状态机共用 `ai-impact-review.ts`。
+- 三方案输入支持 `tasksCsv`，新增不落库的 `POST .../scenarios/preview`；延期方案的未来暂估改为“推迟的那部分工作”的增量。
+- 延期待办支持带原因改期、排期历史和项目级待排期列表，页面提供排期入口（第 5 节）。
+- 仍需人工完成的事项：外部 SSO 对接、真实仓库端到端演练。
 
 ## 2. 修改文件与实现说明
 
@@ -83,13 +91,21 @@
 - 同申请并发批准：最多发布一次；同基线两项变更并发批准：一个发布后另一个报 `BASELINE_EXPIRED`。
 - 原手动发布计划导致的基线过期也会被识别（比较 `MAX(version)` 与冻结基线）。
 
-延期待办排期使用 `PATCH /api/projects/:projectId/change-requests/:changeId/deferred-items/:deferredItemId`，请求体为 `{scheduledAt}`。只有已批准申请的延期待办可以排期；按 `id` 与 `change_request_id` 定位，跨项目或跨申请返回 404。项目成员才能排期，排期人写入 `scheduled_by`。时间接受有效日期或 ISO 时间并统一存为 ISO；同一时间重复请求按幂等重放返回原记录，不同时间返回 409 `STATE_CONFLICT`，不会覆盖已有排期记录。排期只更新待办状态，不自动发布计划版本；排期后实施接口才允许记录非 `waiting_scheduling` 的状态。
+延期待办排期使用 `PATCH /api/projects/:projectId/change-requests/:changeId/deferred-items/:deferredItemId`，请求体为 `{scheduledAt}`。只有已批准申请的延期待办可以排期；按 `id` 与 `change_request_id` 定位，跨项目或跨申请返回 404。项目成员才能排期，排期人写入 `scheduled_by`。时间接受有效日期或 ISO 时间并统一存为 ISO；同一时间重复请求按幂等重放返回原记录。已排期事项改期时请求体须带 `reason`（不超过 500 字），否则返回 409 `STATE_CONFLICT`。每次排期或改期都在 `deferred_schedule_events` 追加一条记录（新时间、原时间、原因、操作人），与状态更新在同一事务内；`DeferredItem.scheduleHistory` 按时间顺序返回这些记录。旧库中已排期但没有记录的事项会在启动迁移时补一条首次排期记录。排期只更新待办状态，不自动发布计划版本；排期后实施接口才允许记录非 `waiting_scheduling` 的状态。
+
+`GET /api/projects/:projectId/deferred-items?status=pending|scheduled` 返回项目内全部延期待办（附申请标题），待排期在前。
 
 并发测试使用两个独立进程（`test/approve-worker.ts`）竞争同一 SQLite 文件，不是对同步函数 `Promise.all` 伪造并发。
 
 ## 6. 身份与权限
 
-没有现成身份系统时启用最小后端 `ActorResolver`。通过环境变量 `ARCHGUARD_ACTORS_JSON` 配置演示令牌到身份、角色与项目成员关系：
+身份由 `apps/api/src/auth` 提供，`AuthModule` 为全局模块：
+
+- **数据**：`users`（用户名不区分大小写唯一、scrypt 密码哈希、管理员、停用）、`user_sessions`（令牌 SHA-256 摘要、闲置与绝对到期、注销时间、User-Agent）、`project_members`（项目、用户、角色 JSON）。
+- **首个管理员**：无账号时 API 启动日志打印一次性初始化码（或读取 `ARCHGUARD_SETUP_CODE`），`POST /api/auth/setup` 在写锁内创建，只能成功一次。
+- **全局守卫**：`AuthGuard` 作为 `APP_GUARD`，除 `@Public()` 路由（健康检查、`auth/status`、`auth/setup`、`auth/login`）外都要求登录；路由带 `:projectId` 时要求是项目成员（管理员除外）；`@AdminOnly()` 用于用户管理和 LLM 设置写操作。守卫把 `X-ArchGuard-Token` 复制为 `Authorization: Bearer`，因此原有控制器无需改动；`deploy/archguard.caddy` 剥离 `Authorization` 不影响登录。
+- **项目角色**：`member` / `approver` / `owner` 按项目保存在 `Actor.projectRoles`。`rolesInProject` 只返回本项目的角色，审批人身份不会跨项目生效。创建项目的账号自动成为负责人；最后一名负责人不能被降级或移除（管理员可强制）。
+- **演示令牌**：`ARCHGUARD_ACTORS_JSON` 仍然可用（新增 `owner` 角色与 `admin` 字段），先于会话解析，供开发与测试使用：
 
 ```json
 [
@@ -98,7 +114,18 @@
 ]
 ```
 
-请求带 `Authorization: Bearer <token>`。申请人和审批人都由后端身份产生，前端不能传 `approverId` 或 `role` 提权。所有新接口（含历史查询、报告、幂等重放）都校验项目成员与角色；决策需要 `approver` 角色；默认拒绝申请人自批。令牌不写入 Git、日志或报告。
+申请人和审批人都由后端身份产生，前端不能传 `approverId` 或 `role` 提权。所有接口（含历史查询、报告、幂等重放）都校验项目成员与角色；决策需要本项目的 `approver` 角色；默认拒绝申请人自批。令牌不写入 Git、日志或报告。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/auth/status` | 是否需要初始化、是否启用演示令牌、会话闲置时长 |
+| `POST` | `/api/auth/setup` | 用初始化码创建首个管理员并登录 |
+| `POST` | `/api/auth/login` / `logout` | 登录（连续失败锁定，429 `RATE_LIMITED`）/ 注销当前会话 |
+| `GET` / `DELETE` | `/api/auth/sessions[/:sessionId]` | 本人会话列表 / 注销指定会话 |
+| `POST` | `/api/auth/password` | 修改密码（保留当前会话，注销其他会话） |
+| `GET` | `/api/users/directory` | 启用账号目录（添加成员用） |
+| `GET` / `POST` / `PATCH` | `/api/users[/:userId]` | 管理员管理账号 |
+| `GET` / `PUT` / `DELETE` | `/api/projects/:projectId/members[/:username]` | 项目成员；修改需负责人或管理员 |
 
 ## 7. 最终接口
 
@@ -110,21 +137,23 @@
 | `GET` | `/api/projects/:projectId/change-requests` | 列表 |
 | `GET` | `/api/projects/:projectId/change-requests/:changeId` | 详情 |
 | `PATCH` | `/api/projects/:projectId/change-requests/:changeId` | 修改草稿（`expectedRevision`） |
-| `POST` | `/api/projects/:projectId/change-requests/:changeId/analyses` | 经 B 适配器创建分析版本 |
+| `POST` | `/api/projects/:projectId/change-requests/:changeId/analyses` | 经 B 适配器创建分析版本；体 `{aiReview: true}` 时追加 AI 复核（未配置 LLM 返回 503 `NOT_READY`） |
 | `GET` | `.../:changeId/analyses` | 分析版本列表 |
 | `POST` | `/api/projects/:projectId/change-requests/:changeId/scenarios` | 经 C 适配器创建三方案版本 |
+| `POST` | `.../:changeId/scenarios/preview` | 按同样输入计算三方案但不保存 |
 | `GET` | `.../:changeId/scenarios` | 方案版本列表 |
 | `POST` | `/api/projects/:projectId/change-requests/:changeId/submit` | 提交（体：`{selectedKind}`） |
 | `GET` | `.../:changeId/submissions` | 提交历史 |
 | `POST` | `/api/projects/:projectId/change-requests/:changeId/decisions` | 审批（体：`{decision, comment?, idempotencyKey, submissionId, expectedSnapshotHash}`） |
 | `GET` | `.../:changeId/decisions` | 决策历史 |
 | `GET` | `.../:changeId/deferred-items` | 延期待办列表 |
-| `PATCH` | `.../:changeId/deferred-items/:deferredItemId` | 正式排期（体：`{scheduledAt}`） |
+| `PATCH` | `.../:changeId/deferred-items/:deferredItemId` | 正式排期或改期（体：`{scheduledAt, reason?}`，改期必须带原因） |
+| `GET` | `/api/projects/:projectId/deferred-items` | 项目级延期待办列表（可按 `status` 过滤） |
 | `POST` | `/api/projects/:projectId/change-requests/:changeId/implementation-checks` | 追加一条实施检查版本（体含 `submissionId`、`status`、结构化 `requirementAcceptance`、可选 `coverageReview` 与 `evidence`） |
 | `GET` | `.../:changeId/implementation-checks` | 实施检查列表 |
 | `GET` | `/api/projects/:projectId/change-requests/:changeId/report?submissionId=&implementationCheckId=` | 报告 |
 
-`POST .../scenarios` 请求体为 `{accept, reduce, defer}`，每个方案只接受 `kind/includedScope/excludedScope/acceptanceCriteria/taskDiffs/estimationInput`。任何 `metrics` 或 `candidatePlan` 字段都会被 400 拒绝，由服务端 C 适配器计算并校验。
+`POST .../scenarios` 请求体为 `{accept, reduce, defer}`，每个方案只接受 `kind/includedScope/excludedScope/acceptanceCriteria/taskDiffs/tasksCsv/estimationInput`。`tasksCsv` 与 `taskDiffs` 二选一：服务端用计划导入同样的解析器读入完整任务表，与基线比较生成最小的增删改差异；延期方案的任务表表示推迟到以后做的工作，未填写时沿用接受方案的差异估算未来工作量。任何 `metrics` 或 `candidatePlan` 字段都会被 400 拒绝，由服务端 C 适配器计算并校验。
 
 `POST .../decisions` 必须带 `submissionId` 与 64 位十六进制 `expectedSnapshotHash`（等于提交时返回的 `snapshot` 的 SHA-256），否则 400/409；后端不再按“最新提交”自动审批。`implementation-checks` 的 `requirementAcceptance` 为 `{verdict: 'accepted'|'rejected'|'pending', summary}`，`coverageReview` 为 `{accepted: boolean, note?}`，`evidence` 为 `{command, passed, executedAt?, outputSummary, source?}`。
 
@@ -165,7 +194,7 @@ npm run demo:d -w @archguard/api
 
 ```text
 npm run check  通过（api + web 类型检查）
-npm test       通过（11 个测试文件、64 项测试，0 失败，2 项 Windows 专用用例跳过）
+npm test       通过（13 个测试文件、77 项测试，0 失败）
 npm run build  通过
 ```
 
@@ -174,7 +203,8 @@ npm run build  通过
 ## 11. 已知限制与剩余集成事项
 
 - 默认 provider 已接入确定性 `AnalysisAdapter` / `ScenarioAdapter`，复用现有影响分析和排程重算；`ARCHGUARD_ENABLE_DEMO_FIXTURES=1` 可继续启用测试夹具。
-- 演示令牌 `ARCHGUARD_ACTORS_JSON` 是课程演示的最小身份机制，不是完整 SSO/注册体系；生产需要替换为真实身份系统。
-- 延期待办可以正式排期并记录排期人，但排期不会自动创建或发布计划版本；如要把未来暂估转为正式基线，仍需通过计划模块发布新版本。当前没有取消排期或改期的独立记录，重复排期只接受同一时间，避免静默覆盖历史。
+- 账号、会话和项目成员权限已内置；尚未对接外部 SSO（OIDC/SAML），也没有自助注册和邮件找回密码，账号由管理员创建和重置。生产环境不要设置 `ARCHGUARD_ACTORS_JSON`。
+- 登录失败计数保存在 API 进程内存中，多实例部署时各实例分别计数；会话本身存在 SQLite，多实例共享。
+- 延期待办可以正式排期和带原因改期，历史只增不改；排期不会自动创建或发布计划版本，如要把未来暂估转为正式基线，仍需通过计划模块发布新版本。暂不支持取消排期。
 - 复扫比较复用现有 `compareArchitecture`；规则版本、分层配置或解析器版本不一致时明确返回不可比原因，不会输出误导性的“问题已清零”。
 - 报告页面已提供 JSON 下载和浏览器打印；尚未直接生成 PDF/Word 文件。

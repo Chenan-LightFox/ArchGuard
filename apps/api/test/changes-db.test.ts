@@ -457,3 +457,88 @@ test('report is stable, exposes missing evidence, and never leaks tokens', (t) =
   // 历史快照不随最新草稿变化
   assert.equal(submissionSaved.snapshot.scenarioRevision.scenarios.accept.estimationInput.source, '测试估算')
 })
+
+test('reschedules with a reason, keeps append-only history, and lists project deferred items', (t) => {
+  const { store, projectId, member, approver } = setup(t)
+  const { changeId, submission } = createPending(store, projectId, member, approver, 'defer')
+  const item = decide(store, projectId, changeId, approver, submission, 'approved', 'key-reschedule', '延期').deferredItem!
+  assert.deepEqual(item.scheduleHistory, [])
+
+  const pending = store.listProjectDeferredItems(projectId, member)
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].changeRequestTitle, '新增导出审计记录')
+  assert.equal(store.listProjectDeferredItems(projectId, member, 'scheduled').length, 0)
+
+  const first = '2027-01-04T00:00:00.000Z'
+  const second = '2027-01-18T00:00:00.000Z'
+  store.scheduleDeferredItem(projectId, changeId, item.id, member, { scheduledAt: first })
+  // 没有原因不能覆盖已有排期；原因过长同样拒绝。
+  assert.throws(
+    () => store.scheduleDeferredItem(projectId, changeId, item.id, member, { scheduledAt: second, reason: '   ' }),
+    (error: Error & { code?: string }) => error.code === 'STATE_CONFLICT',
+  )
+  assert.throws(
+    () => store.scheduleDeferredItem(projectId, changeId, item.id, member, { scheduledAt: second, reason: 'x'.repeat(501) }),
+    (error: Error & { code?: string }) => error.code === 'VALIDATION_ERROR',
+  )
+  const moved = store.scheduleDeferredItem(projectId, changeId, item.id, approver, { scheduledAt: second, reason: '上游接口延迟' })
+  assert.equal(moved.scheduledAt, second)
+  assert.equal(moved.scheduledBy, approver.id)
+  assert.deepEqual(moved.scheduleHistory.map(({ scheduledAt, previousScheduledAt, reason, actorId }) => ({ scheduledAt, previousScheduledAt, reason, actorId })), [
+    { scheduledAt: first, previousScheduledAt: null, reason: null, actorId: member.id },
+    { scheduledAt: second, previousScheduledAt: first, reason: '上游接口延迟', actorId: approver.id },
+  ])
+  // 同一时间重放不新增记录。
+  assert.equal(store.scheduleDeferredItem(projectId, changeId, item.id, member, { scheduledAt: second, reason: '重复' }).scheduleHistory.length, 2)
+  assert.equal(store.listDeferredItems(projectId, changeId)[0].scheduleHistory.length, 2)
+  assert.equal(store.listProjectDeferredItems(projectId, member, 'scheduled')[0].scheduleHistory.length, 2)
+  assert.equal(store.listProjectDeferredItems(projectId, member, 'pending').length, 0)
+  // 报告与审批结果读取到同样的排期记录。
+  assert.equal(store.getDeferredItem(projectId, changeId, item.id)!.scheduleHistory.length, 2)
+
+  const outsider: Actor = {
+    id: 'u-outsider', name: '外部成员', roles: new Set<'member' | 'approver'>(['member']),
+    projects: new Set([store.createProject({ name: '其他项目', repositoryUrl: 'https://github.com/example/other.git' }).id]),
+  }
+  assert.throws(() => store.listProjectDeferredItems(projectId, outsider), (error: Error & { code?: string }) => error.code === 'FORBIDDEN')
+})
+
+test('backfills schedule history for items scheduled before the history table existed', (t) => {
+  const { store, directory, projectId, member, approver } = setup(t)
+  const { changeId, submission } = createPending(store, projectId, member, approver, 'defer')
+  const item = decide(store, projectId, changeId, approver, submission, 'approved', 'key-backfill', '延期').deferredItem!
+  store.scheduleDeferredItem(projectId, changeId, item.id, member, { scheduledAt: '2027-01-04T00:00:00.000Z' })
+  store.onModuleDestroy()
+
+  const raw = new DatabaseSync(join(directory, 'archguard.sqlite'))
+  raw.exec('DROP TABLE deferred_schedule_events')
+  raw.close()
+
+  const reopened = new SqliteStore()
+  try {
+    const history = reopened.getDeferredItem(projectId, changeId, item.id)!.scheduleHistory
+    assert.equal(history.length, 1)
+    assert.equal(history[0].scheduledAt, '2027-01-04T00:00:00.000Z')
+    assert.equal(history[0].actorId, member.id)
+    assert.equal(history[0].previousScheduledAt, null)
+  } finally {
+    reopened.onModuleDestroy()
+  }
+})
+
+test('approver role only counts in the project where it was granted', (t) => {
+  const { store, projectId, member, approver } = setup(t)
+  const { changeId, submission } = createPending(store, projectId, member, approver)
+  const other = store.createProject({ name: '别的项目', repositoryUrl: 'https://github.com/example/other.git' })
+  const crossActor: Actor = {
+    id: 'u-cross', name: '跨项目', roles: new Set(['member', 'approver']),
+    projects: new Set([projectId, other.id]),
+    projectRoles: new Map([[projectId, new Set(['member'] as const)], [other.id, new Set(['member', 'approver'] as const)]]),
+    kind: 'user',
+  }
+  assert.throws(
+    () => decide(store, projectId, changeId, crossActor, submission, 'approved', 'key-cross', '越权'),
+    (error: Error & { code?: string }) => error.code === 'FORBIDDEN',
+  )
+  assert.equal(decide(store, projectId, changeId, approver, submission, 'approved', 'key-cross-ok', '通过').decision.decision, 'approved')
+})

@@ -4,8 +4,6 @@ import { api } from '../api'
 
 const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })
 
-type ApprovalStatus = '' | 'pending' | 'approved' | 'rejected'
-
 export function PlanScenariosPanel({ project }: { project: Project }) {
   const [versions, setVersions] = useState<PlanVersionSummary[]>([])
   const [baseVersion, setBaseVersion] = useState<number>(0)
@@ -15,9 +13,6 @@ export function PlanScenariosPanel({ project }: { project: Project }) {
   const [deferTasksCsv, setDeferTasksCsv] = useState('')
 
   const [comparison, setComparison] = useState<PlanScenarioComparison | null>(null)
-
-  const [selectedScenarioKind, setSelectedScenarioKind] = useState<string>('')
-  const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus>('')
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -49,26 +44,8 @@ export function PlanScenariosPanel({ project }: { project: Project }) {
         deferTasksCsv,
       })
       setComparison(res)
-      setSelectedScenarioKind('')
-      setApprovalStatus('')
     } catch (e) {
       setError(e instanceof Error ? e.message : '方案计算失败。')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function handleApproveSelected() {
-    if (!comparison || !selectedScenarioKind) return
-    setBusy(true)
-    setError('')
-    try {
-
-
-      await new Promise(resolve => setTimeout(resolve, 600))
-      setApprovalStatus('approved')
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '审批操作失败。')
     } finally {
       setBusy(false)
     }
@@ -128,7 +105,6 @@ export function PlanScenariosPanel({ project }: { project: Project }) {
             <table>
               <thead>
                 <tr>
-                  <th>选择</th>
                   <th>方案</th>
                   <th>工时变化</th>
                   <th>成本变化</th>
@@ -139,15 +115,6 @@ export function PlanScenariosPanel({ project }: { project: Project }) {
               <tbody>
                 {comparison.scenarios.map(scenario => (
                   <tr key={scenario.kind}>
-                    <td>
-                      <input
-                        type="radio"
-                        name="scenario-select"
-                        value={scenario.kind}
-                        checked={selectedScenarioKind === scenario.kind}
-                        onChange={() => setSelectedScenarioKind(scenario.kind)}
-                      />
-                    </td>
                     <td>{scenario.title}</td>
                     <td>{number.format(scenario.delta.effortHours)} 人时</td>
                     <td>{number.format(scenario.delta.cost)} 元</td>
@@ -165,16 +132,8 @@ export function PlanScenariosPanel({ project }: { project: Project }) {
             </table>
           </div>
 
-          <div className="scan-pagination">
-            <button
-              className="secondary"
-              disabled={busy || !selectedScenarioKind || approvalStatus === 'approved'}
-              onClick={() => void handleApproveSelected()}
-            >
-              {approvalStatus === 'approved' ? '已审批' : '审批选中方案'}
-            </button>
-            {approvalStatus === 'approved' && <span style={{ marginLeft: 12 }}>✅ 方案审批完成</span>}
-          </div>
+          <p className="muted">这里只做计划层面的快速对比，不会保存也不构成审批。正式变更请在「审批与发布」创建变更申请：
+            影响分析、三方案、提交快照和审批人决定都会留档。</p>
         </section>
       )}
     </div>

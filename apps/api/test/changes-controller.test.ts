@@ -43,7 +43,7 @@ function snapshotHash(submission: ChangeSubmission): string {
   return createHash('sha256').update(JSON.stringify(submission.snapshot)).digest('hex')
 }
 
-test('controller enforces auth, roles, validation, and builds a stable report', () => {
+test('controller enforces auth, roles, validation, and builds a stable report', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'archguard-controller-'))
   process.env.ARCHGUARD_DATA_DIR = directory
   const store = new SqliteStore()
@@ -67,7 +67,7 @@ test('controller enforces auth, roles, validation, and builds a stable report', 
     const created = changes.create(project.id, 'Bearer member-token', { title: '新增导出审计记录', description: '演示', basePlanVersion: 1, baseScanId: scan.id })
     const changeId = created.id
 
-    const analysis = changes.addAnalysis(project.id, changeId, 'Bearer member-token', {})
+    const analysis = await changes.addAnalysis(project.id, changeId, 'Bearer member-token', {})
     assert.ok(analysis.id)
 
     assert.throws(() => changes.addScenarios(project.id, changeId, 'Bearer member-token', {
@@ -101,7 +101,7 @@ test('controller enforces auth, roles, validation, and builds a stable report', 
   }
 })
 
-test('returns not-ready when B/C adapters are not connected', () => {
+test('returns not-ready when B/C adapters are not connected', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'archguard-controller-notready-'))
   process.env.ARCHGUARD_DATA_DIR = directory
   const store = new SqliteStore()
@@ -117,14 +117,14 @@ test('returns not-ready when B/C adapters are not connected', () => {
     const actors = new ActorResolver()
     const changes = new ChangesController(store, actors, new NotConnectedAnalysisAdapter(), new NotConnectedScenarioAdapter())
     const created = changes.create(project.id, 'Bearer member-token', { title: 'x', description: '', basePlanVersion: 1, baseScanId: scan.id })
-    assert.throws(() => changes.addAnalysis(project.id, created.id, 'Bearer member-token', {}), (error: Error & { code?: string }) => bodyOf(error).code === 'NOT_READY')
+    await assert.rejects(() => changes.addAnalysis(project.id, created.id, 'Bearer member-token', {}), (error: Error & { code?: string }) => bodyOf(error).code === 'NOT_READY')
   } finally {
     store.onModuleDestroy()
     rmSync(directory, { recursive: true, force: true })
   }
 })
 
-test('rejects wrong submission and reports non-comparable rescans', () => {
+test('rejects wrong submission and reports non-comparable rescans', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'archguard-controller-rescan-'))
   process.env.ARCHGUARD_DATA_DIR = directory
   const store = new SqliteStore()
@@ -156,15 +156,15 @@ test('rejects wrong submission and reports non-comparable rescans', () => {
       reduce: { kind: 'reduce', includedScope: ['REQ-07'], excludedScope: [], acceptanceCriteria: [], taskDiffs: [{ taskId: 'T1', operation: 'modify', effortHours: 22 }], estimationInput: { source: 's', ruleVersion: 'v1', basis: 'b' } },
       defer: { kind: 'defer', includedScope: ['REQ-07'], excludedScope: [], acceptanceCriteria: [], taskDiffs: [], estimationInput: { source: 's', ruleVersion: 'v1', basis: 'b' } },
     }
-    const submitOnly = () => {
+    const submitOnly = async () => {
       const change = changes.create(project.id, 'Bearer member-token', { title: '复扫', description: '', basePlanVersion: 1, baseScanId: scan1.id })
-      changes.addAnalysis(project.id, change.id, 'Bearer member-token', {})
+      await changes.addAnalysis(project.id, change.id, 'Bearer member-token', {})
       changes.addScenarios(project.id, change.id, 'Bearer member-token', scenarioInput)
       const submission = changes.submit(project.id, change.id, 'Bearer member-token', { selectedKind: 'accept' })
       return { changeId: change.id, submissionId: submission.id, submission }
     }
-    const a = submitOnly()
-    const b = submitOnly()
+    const a = await submitOnly()
+    const b = await submitOnly()
     changes.decide(project.id, a.changeId, 'Bearer approver-token', { decision: 'approved', idempotencyKey: 'id-a', comment: '', submissionId: a.submissionId, expectedSnapshotHash: snapshotHash(a.submission) })
     assert.throws(() => implementation.record(project.id, a.changeId, 'Bearer member-token', { submissionId: b.submissionId, status: 'in_progress' }), (error: Error & { code?: string }) => bodyOf(error).code === 'NOT_FOUND')
     implementation.record(project.id, a.changeId, 'Bearer member-token', { submissionId: a.submissionId, status: 'in_progress', implementationCommit: 'abc'.repeat(13), postScanId: scan2.id })
