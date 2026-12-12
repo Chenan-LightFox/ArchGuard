@@ -525,20 +525,3 @@ test('backfills schedule history for items scheduled before the history table ex
     reopened.onModuleDestroy()
   }
 })
-
-test('approver role only counts in the project where it was granted', (t) => {
-  const { store, projectId, member, approver } = setup(t)
-  const { changeId, submission } = createPending(store, projectId, member, approver)
-  const other = store.createProject({ name: '别的项目', repositoryUrl: 'https://github.com/example/other.git' })
-  const crossActor: Actor = {
-    id: 'u-cross', name: '跨项目', roles: new Set(['member', 'approver']),
-    projects: new Set([projectId, other.id]),
-    projectRoles: new Map([[projectId, new Set(['member'] as const)], [other.id, new Set(['member', 'approver'] as const)]]),
-    kind: 'user',
-  }
-  assert.throws(
-    () => decide(store, projectId, changeId, crossActor, submission, 'approved', 'key-cross', '越权'),
-    (error: Error & { code?: string }) => error.code === 'FORBIDDEN',
-  )
-  assert.equal(decide(store, projectId, changeId, approver, submission, 'approved', 'key-cross-ok', '通过').decision.decision, 'approved')
-})

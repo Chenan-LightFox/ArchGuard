@@ -1,11 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { LlmSettingsStatus } from '@archguard/contracts'
 import { api } from '../api'
-import { useAuth } from '../auth'
 
 export function LlmSettingsPage() {
-  const auth = useAuth()
-  const canEdit = Boolean(auth.actor?.isAdmin)
   const [status, setStatus] = useState<LlmSettingsStatus>()
   const [apiKey, setApiKey] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
@@ -59,8 +56,7 @@ export function LlmSettingsPage() {
     <section className="card">
       <h2>模型连接配置</h2>
       <form onSubmit={(event) => void save(event)}>
-        {!canEdit && <p className="muted">只有系统管理员可以修改模型连接；当前状态仅供查看。</p>}
-        <fieldset disabled={!canEdit || busy || (!status && !error)}>
+        <fieldset disabled={busy || (!status && !error)}>
           <label htmlFor="llm-key">LLM API Key</label>
           <input id="llm-key" type="password" autoComplete="off" required maxLength={2048} value={apiKey}
             onChange={(event) => setApiKey(event.target.value)} />

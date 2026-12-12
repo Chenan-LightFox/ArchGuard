@@ -11,7 +11,6 @@ export type DomainErrorCode =
   | 'ALREADY_DECIDED'
   | 'BASELINE_EXPIRED'
   | 'NOT_READY'
-  | 'RATE_LIMITED'
   | 'INTERNAL_ERROR'
 
 export class DomainError extends Error {

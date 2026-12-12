@@ -8,10 +8,7 @@ import { LlmSettingsPage } from './pages/LlmSettingsPage'
 import { ChangesPage } from './pages/ChangesPage'
 import { ApprovalsPage } from './pages/ApprovalsPage'
 import { ReportsPage } from './pages/ReportsPage'
-import { LoginPage } from './pages/LoginPage'
-import { AccountPage } from './pages/AccountPage'
-import { UsersPage } from './pages/UsersPage'
-import { useAuth } from './auth'
+import { IdentitySwitcher } from './identity'
 
 const sections = {
   projects: { title: '项目工作区', nav: '项目' },
@@ -21,8 +18,6 @@ const sections = {
   approvals: { title: '审批与发布', nav: '审批与发布' },
   reports: { title: '复扫与报告', nav: '复扫与报告' },
   llm: { title: 'LLM 设置', nav: 'LLM 设置' },
-  users: { title: '用户管理', nav: '用户管理' },
-  account: { title: '账号与会话', nav: '账号与会话' },
 } as const
 
 type Section = keyof typeof sections
@@ -34,14 +29,6 @@ const connectionStatuses = {
 } as const
 
 export function App() {
-  const auth = useAuth()
-  if (!auth.actor) return <LoginPage />
-  return <Workspace />
-}
-
-function Workspace() {
-  const auth = useAuth()
-  const actor = auth.actor!
   const [section, setSection] = useState<Section>('projects')
   const [planDirty, setPlanDirty] = useState(false)
   const [projects, setProjects] = useState<Project[]>([])
@@ -84,7 +71,6 @@ function Workspace() {
       setProjectError('')
       return
     }
-    setReady(false)
     const controller = new AbortController()
     api.listProjects(controller.signal).then((result) => {
       if (controller.signal.aborted) return
@@ -96,7 +82,7 @@ function Workspace() {
       setProjectError(error instanceof Error ? error.message : '无法加载项目列表。')
     })
     return () => controller.abort()
-  }, [health, retry, actor.id])
+  }, [health, retry])
 
   const active = projects.find((project) => project.id === selectedId) ?? projects[0]
   const current = sections[section]
@@ -110,7 +96,7 @@ function Workspace() {
           <strong>ArchGuard</strong>
         </div>
         <nav aria-label="工作台">
-          {(Object.keys(sections) as Section[]).filter((key) => key !== 'users' || actor.isAdmin).map((key) => (
+          {(Object.keys(sections) as Section[]).map((key) => (
             <button key={key} onClick={() => {
               if (key === section) return
               if (section === 'plans' && planDirty && !window.confirm('计划中有未发布的内容，离开后将丢失。确定离开？')) return
@@ -127,10 +113,7 @@ function Workspace() {
           <span>本地工作区{active ? ` / ${active.name}` : ''}</span>
           <span className="topbar-actions">
             <span className={`status ${connection.tone}`} role="status">{connection.text}</span>
-            <button className="link-button" onClick={() => setSection('account')}>
-              {actor.name}{actor.isAdmin ? '（管理员）' : ''}{actor.authKind === 'demo-token' ? '（演示令牌）' : ''}
-            </button>
-            <button className="secondary" onClick={() => void auth.logout()}>退出</button>
+            <IdentitySwitcher />
           </span>
         </div>
         <header className="page-header">
@@ -151,7 +134,6 @@ function Workspace() {
             onCreate={(project) => {
               setProjects((current) => [project, ...current])
               setSelectedId(project.id)
-              void auth.refreshActor()
             }}
             onUpdate={(project) => {
               setProjects((current) => current.map((item) => item.id === project.id ? project : item))
@@ -200,9 +182,7 @@ function Workspace() {
               <button className="secondary" onClick={() => setSection('projects')}>返回项目工作区</button>
             </section>
           )
-        ) : section === 'llm' ? <LlmSettingsPage />
-          : section === 'users' && actor.isAdmin ? <UsersPage />
-          : section === 'account' ? <AccountPage /> : (
+        ) : section === 'llm' ? <LlmSettingsPage /> : (
           <section className="card">
             <span className="status">待接入</span>
           </section>

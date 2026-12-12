@@ -1,14 +1,13 @@
 import type {
-  AnalysisRevision, ArchitectureComparison, ArchitectureRules, AuthStatus, ChangeAnalysis, ChangeAnalysisInput,
-  ChangeAnalysisSummary, ApprovalDecision, ApprovalResult, ChangePasswordInput, ChangeReport, ChangeRequest,
-  ChangeSubmission, CreateChangeRequestInput, CreateProjectInput, CreateUserInput, DeferredItem, EditablePlanInput,
-  GeneratePlanInput, HealthStatus, ImplementationCheck, ImplementationCheckInput, LlmSettingsInput, LlmSettingsStatus,
-  LoginInput, LoginResult, PlanDraft, PlanInput, PlanScenarioComparison, PlanScenarioInput, PlanVersion,
-  PlanVersionSummary, Project, ProjectDeferredItem, ProjectMember, ProjectRole, RepositoryScan, RepositoryScanDetail,
-  ScanPreflight, ScenarioDraft, ScenarioInputSet, ScenarioRevision, ScheduleDeferredItemInput, SessionActor,
-  SetupAdminInput, UpdateChangeRequestInput, UpdateUserInput, UserAccount, UserSession,
+  AnalysisRevision, ArchitectureComparison, ArchitectureRules, ChangeAnalysis, ChangeAnalysisInput,
+  ChangeAnalysisSummary, ApprovalDecision, ApprovalResult, ChangeReport, ChangeRequest, ChangeSubmission,
+  CreateChangeRequestInput, CreateProjectInput, DeferredItem, DemoIdentity, EditablePlanInput, GeneratePlanInput,
+  HealthStatus, ImplementationCheck, ImplementationCheckInput, LlmSettingsInput, LlmSettingsStatus, PlanDraft,
+  PlanInput, PlanScenarioComparison, PlanScenarioInput, PlanVersion, PlanVersionSummary, Project,
+  ProjectDeferredItem, RepositoryScan, RepositoryScanDetail, ScanPreflight, ScenarioDraft, ScenarioInputSet,
+  ScenarioRevision, ScheduleDeferredItemInput, SessionActor, UpdateChangeRequestInput,
 } from '@archguard/contracts'
-import { authHeaders, unauthorizedEvent } from './auth-token'
+import { identityHeaders } from './identity-store'
 
 const siteBase = import.meta.env.BASE_URL.replace(/\/+$/, '')
 const apiBase = import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '') ||
@@ -24,17 +23,15 @@ class ApiResponseError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const url = `${apiBase}${path}`
-  const sentAuth = authHeaders()
   let response: Response
   try {
     const headers = new Headers(init?.headers)
-    for (const [key, value] of Object.entries(sentAuth ?? {})) headers.set(key, value)
+    for (const [key, value] of Object.entries(identityHeaders() ?? {})) headers.set(key, value)
     response = await fetch(url, { ...init, headers })
   } catch (error) {
     if (init?.signal?.aborted) throw error
     throw new Error(`无法请求 ${url}。`)
   }
-  if (response.status === 401 && sentAuth) window.dispatchEvent(new Event(unauthorizedEvent))
   if (!response.ok) {
     const body: { message?: unknown; code?: unknown } | null = await response.json().catch(() => null)
     const message = typeof body?.message === 'string' ? body.message : `${url} 返回 HTTP ${response.status}。`
@@ -49,7 +46,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 }
 
-function json(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', body: object): RequestInit {
+function json(method: 'POST' | 'PUT' | 'PATCH', body: object): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
 }
 
@@ -110,24 +107,7 @@ export const api = {
     request<ChangeAnalysis>(`/projects/${projectId}/change-analyses/${analysisId}/ai-candidates`,
       json('POST', {})),
   getSession: (signal: AbortSignal) => request<SessionActor>('/session', { signal, cache: 'no-store' }),
-  authStatus: (signal: AbortSignal) => request<AuthStatus>('/auth/status', { signal, cache: 'no-store' }),
-  login: (input: LoginInput) => request<LoginResult>('/auth/login', json('POST', input)),
-  setupAdmin: (input: SetupAdminInput) => request<LoginResult>('/auth/setup', json('POST', input)),
-  logout: () => request<{ ok: true }>('/auth/logout', json('POST', {})),
-  listSessions: (signal: AbortSignal) => request<UserSession[]>('/auth/sessions', { signal, cache: 'no-store' }),
-  revokeSession: (sessionId: string) => request<{ id: string }>(`/auth/sessions/${sessionId}`, { method: 'DELETE' }),
-  changePassword: (input: ChangePasswordInput) => request<{ ok: true }>('/auth/password', json('POST', input)),
-  listUsers: (signal: AbortSignal) => request<UserAccount[]>('/users', { signal, cache: 'no-store' }),
-  userDirectory: (signal: AbortSignal) =>
-    request<{ username: string; displayName: string }[]>('/users/directory', { signal, cache: 'no-store' }),
-  createUser: (input: CreateUserInput) => request<UserAccount>('/users', json('POST', input)),
-  updateUser: (userId: string, input: UpdateUserInput) => request<UserAccount>(`/users/${userId}`, json('PATCH', input)),
-  listMembers: (projectId: string, signal: AbortSignal) =>
-    request<ProjectMember[]>(`/projects/${projectId}/members`, { signal, cache: 'no-store' }),
-  setMember: (projectId: string, username: string, roles: ProjectRole[]) =>
-    request<ProjectMember>(`/projects/${projectId}/members/${encodeURIComponent(username)}`, json('PUT', { roles })),
-  removeMember: (projectId: string, username: string) =>
-    request<{ username: string }>(`/projects/${projectId}/members/${encodeURIComponent(username)}`, { method: 'DELETE' }),
+  listIdentities: (signal: AbortSignal) => request<DemoIdentity[]>('/identities', { signal, cache: 'no-store' }),
   listProjectDeferredItems: (projectId: string, signal: AbortSignal) =>
     request<ProjectDeferredItem[]>(`/projects/${projectId}/deferred-items`, { signal, cache: 'no-store' }),
   listDeferredItems: (projectId: string, changeId: string, signal: AbortSignal) =>

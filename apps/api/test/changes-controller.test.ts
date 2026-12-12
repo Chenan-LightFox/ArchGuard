@@ -63,7 +63,9 @@ test('controller enforces auth, roles, validation, and builds a stable report', 
     const implementation = new ImplementationController(store, actors)
     const reports = new ReportsController(store, actors)
 
-    assert.throws(() => changes.create(project.id, undefined, { title: 'x', description: '', basePlanVersion: 1, baseScanId: scan.id }), (error: Error & { code?: string }) => bodyOf(error).code === 'NOT_AUTHENTICATED')
+    assert.throws(() => changes.create(project.id, 'Bearer unknown-token', { title: 'x', description: '', basePlanVersion: 1, baseScanId: scan.id }), (error: Error & { code?: string }) => bodyOf(error).code === 'NOT_AUTHENTICATED')
+    // 未指定身份时按默认演示身份（第一个配置的成员）处理。
+    assert.equal(changes.create(project.id, undefined, { title: '默认身份', description: '', basePlanVersion: 1, baseScanId: scan.id }).requesterId, 'u-member')
     const created = changes.create(project.id, 'Bearer member-token', { title: '新增导出审计记录', description: '演示', basePlanVersion: 1, baseScanId: scan.id })
     const changeId = created.id
 

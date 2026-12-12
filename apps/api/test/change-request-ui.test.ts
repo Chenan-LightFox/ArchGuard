@@ -90,7 +90,11 @@ test('default adapters complete analysis, confirmation, scenarios and snapshot a
     const session = new SessionController(actors)
 
     assert.deepEqual(session.current('Bearer approver-token').roles, ['member', 'approver'])
-    assert.throws(() => session.current(undefined), (error: Error) => responseOf(error).code === 'NOT_AUTHENTICATED')
+    // 无登录：未指定身份时使用第一个演示身份，未知身份仍然拒绝。
+    assert.equal(session.current(undefined).id, 'u-member')
+    assert.equal(session.current('u-approver').name, '审批乙')
+    assert.deepEqual(session.identities().map(({ id }) => id), ['u-member', 'u-approver'])
+    assert.throws(() => session.current('Bearer unknown-token'), (error: Error) => responseOf(error).code === 'NOT_AUTHENTICATED')
 
     const change = changes.create(project.id, 'Bearer member-token', {
       title: '修改导出服务', description: '修改导出服务并验证审计记录', basePlanVersion: 1, baseScanId: scan.id,

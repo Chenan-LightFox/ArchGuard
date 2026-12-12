@@ -1,8 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react'
 import type { CreateProjectInput, Project } from '@archguard/contracts'
 import { api } from '../api'
-import { canManageProject, useAuth } from '../auth'
-import { ProjectMembersPanel } from './ProjectMembersPanel'
 
 interface Props {
   projects: Project[]
@@ -21,7 +19,6 @@ export function ProjectsPage({ projects, selectedId, ready, onSelect, onCreate, 
   const [editing, setEditing] = useState<Project>()
   const [saving, setSaving] = useState(false)
   const [deletingId, setDeletingId] = useState<string>()
-  const auth = useAuth()
   const [formError, setFormError] = useState('')
   const [deleteError, setDeleteError] = useState('')
   const nameInput = useRef<HTMLInputElement>(null)
@@ -80,10 +77,7 @@ export function ProjectsPage({ projects, selectedId, ready, onSelect, onCreate, 
     }
   }
 
-  const selected = projects.find((project) => project.id === selectedId)
-
   return (
-    <div className="stack">
     <div className="columns">
       <section className="card">
         <h2>{editing ? '编辑项目' : '登记项目'}</h2>
@@ -119,7 +113,7 @@ export function ProjectsPage({ projects, selectedId, ready, onSelect, onCreate, 
       </section>
       <section className="card">
         <h2>已登记项目</h2>
-        {ready && projects.length === 0 && <p className="muted">暂无可访问的项目。可以登记新项目，或请项目负责人把你加入已有项目。</p>}
+        {ready && projects.length === 0 && <p className="muted">暂无项目</p>}
         {!ready && <p className="muted">等待项目列表。</p>}
         {deleteError && <p className="error" role="alert">{deleteError}</p>}
         <ul className="item-list">
@@ -133,7 +127,7 @@ export function ProjectsPage({ projects, selectedId, ready, onSelect, onCreate, 
                 <strong>{project.name}</strong>
                 <span>{project.repositoryUrl}</span>
               </button>
-              {canManageProject(auth.actor, project.id) && <div className="project-actions">
+              <div className="project-actions">
                 <button className="secondary" aria-label={`编辑 ${project.name}`}
                   disabled={busy || !ready} onClick={() => startEditing(project)}>
                   编辑
@@ -142,13 +136,11 @@ export function ProjectsPage({ projects, selectedId, ready, onSelect, onCreate, 
                   disabled={busy || !ready} onClick={() => void deleteProject(project)}>
                   {deletingId === project.id ? '删除中…' : '删除'}
                 </button>
-              </div>}
+              </div>
             </li>
           ))}
         </ul>
       </section>
-    </div>
-    {selected && <ProjectMembersPanel key={selected.id} project={selected} />}
     </div>
   )
 }

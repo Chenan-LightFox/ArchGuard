@@ -4,7 +4,7 @@
 
 ## 1. 结论先行
 
-角色 D（变更申请持久化、提交冻结、审批与版本发布、延期待办排期、实施证据与复扫、报告汇总、身份与权限）已完成独立实现与测试：
+角色 D（变更申请持久化、提交冻结、审批与版本发布、延期待办排期、实施证据与复扫、报告汇总、演示身份）已完成独立实现与测试：
 
 - `npm run check`、`npm test`、`npm run build` 在本机全部通过。
 - 独立使用临时数据库测试，未污染真实库，未删除真实数据库。
@@ -15,11 +15,11 @@
 
 2026-12 补充：
 
-- 账号、会话与项目成员权限取代演示令牌成为默认身份机制（第 6 节）；演示令牌只保留给开发与测试。
+- 为方便演示移除了登录鉴权，改为页面右上角切换的演示身份（第 6 节）。
 - 变更申请的分析版本可以附带 AI 复核（`POST .../analyses` 体 `{aiReview: true}`），复核结论写入 `analysis_revisions.ai_review_json` 并转成待确认事项。原 `/change-analyses` 流程与新状态机共用 `ai-impact-review.ts`。
 - 三方案输入支持 `tasksCsv`，新增不落库的 `POST .../scenarios/preview`；延期方案的未来暂估改为“推迟的那部分工作”的增量。
 - 延期待办支持带原因改期、排期历史和项目级待排期列表，页面提供排期入口（第 5 节）。
-- 仍需人工完成的事项：外部 SSO 对接、真实仓库端到端演练。
+- 仍需人工完成的事项：如需对外部署，需要另加访问控制；真实仓库端到端演练。
 
 ## 2. 修改文件与实现说明
 
@@ -30,7 +30,8 @@
 | `apps/api/src/storage/sqlite-store.ts` | 新增 8 张表与 `plan_versions` 血统列迁移；新增领域读写方法、原子审批事务与延期待办排期；`deleteProject` 对存在审计历史的项目返回 409 冲突而非外键 500 |
 | `apps/api/src/projects/projects.module.ts` | 删除项目时把领域错误翻译为稳定 HTTP 错误 |
 | `apps/api/src/changes/errors.ts` | 统一 `DomainError` 与稳定 `code` 错误响应 |
-| `apps/api/src/changes/actor.ts` | 最小后端 `ActorResolver`，演示令牌 → 身份/角色/项目成员 |
+| `apps/api/src/changes/actor.ts` | `ActorResolver`：内置或配置的演示身份 → 身份/角色/项目范围 |
+| `apps/api/src/changes/actor-header.ts` | `@ActorHeader()`：读取 `X-ArchGuard-Actor`（兼容 `Authorization`） |
 | `apps/api/src/changes/adapters.ts` | B/C 适配器接口与用于故障提示的“未接通”实现 |
 | `apps/api/src/changes/production-adapters.ts` | 默认分析与方案适配器，复用确定性影响分析和排程重算 |
 | `apps/api/src/changes/fixture-adapters.ts` | 仅测试/演示用的夹具适配器（明确标注，不冒充真实 AI） |
@@ -40,7 +41,7 @@
 | `apps/api/src/app.module.ts` | 注册 changes/implementation/reports 三个模块 |
 | `apps/api/package.json` | `test` 增加新测试文件；新增 `demo:d` 脚本 |
 | `apps/api/test/changes-db.test.ts` | 数据库/服务层测试（含真实多进程并发） |
-| `apps/api/test/changes-controller.test.ts` | 控制器层测试（鉴权、校验、报告） |
+| `apps/api/test/changes-controller.test.ts` | 控制器层测试（身份、角色、校验、报告） |
 | `apps/api/test/approve-worker.ts` | 多进程并发测试的子进程脚本 |
 | `apps/api/scripts/demo-d.ts` | 不依赖前端与真实模型的 D 演示脚本 |
 
@@ -97,35 +98,21 @@
 
 并发测试使用两个独立进程（`test/approve-worker.ts`）竞争同一 SQLite 文件，不是对同步函数 `Promise.all` 伪造并发。
 
-## 6. 身份与权限
+## 6. 演示身份（无登录）
 
-身份由 `apps/api/src/auth` 提供，`AuthModule` 为全局模块：
+为方便演示，系统不做登录鉴权（账号、会话与项目成员权限曾在 `65883ef` 实现，之后按演示需要移除，可从该提交恢复）。身份只用于记录申请人/审批人并区分成员与审批人职责：
 
-- **数据**：`users`（用户名不区分大小写唯一、scrypt 密码哈希、管理员、停用）、`user_sessions`（令牌 SHA-256 摘要、闲置与绝对到期、注销时间、User-Agent）、`project_members`（项目、用户、角色 JSON）。
-- **首个管理员**：无账号时 API 启动日志打印一次性初始化码（或读取 `ARCHGUARD_SETUP_CODE`），`POST /api/auth/setup` 在写锁内创建，只能成功一次。
-- **全局守卫**：`AuthGuard` 作为 `APP_GUARD`，除 `@Public()` 路由（健康检查、`auth/status`、`auth/setup`、`auth/login`）外都要求登录；路由带 `:projectId` 时要求是项目成员（管理员除外）；`@AdminOnly()` 用于用户管理和 LLM 设置写操作。守卫把 `X-ArchGuard-Token` 复制为 `Authorization: Bearer`，因此原有控制器无需改动；`deploy/archguard.caddy` 剥离 `Authorization` 不影响登录。
-- **项目角色**：`member` / `approver` / `owner` 按项目保存在 `Actor.projectRoles`。`rolesInProject` 只返回本项目的角色，审批人身份不会跨项目生效。创建项目的账号自动成为负责人；最后一名负责人不能被降级或移除（管理员可强制）。
-- **演示令牌**：`ARCHGUARD_ACTORS_JSON` 仍然可用（新增 `owner` 角色与 `admin` 字段），先于会话解析，供开发与测试使用：
+- **身份来源**：`apps/api/src/changes/actor.ts` 的 `ActorResolver`。未设置 `ARCHGUARD_ACTORS_JSON` 时内置两个身份：`u-member`（成员甲，member）和 `u-approver`（审批乙，member + approver），均可访问全部项目。设置该变量时用配置列表替换内置列表，第一个为默认身份。
+- **选择身份**：`apps/api/src/changes/actor-header.ts` 的 `@ActorHeader()` 优先读取 `X-ArchGuard-Actor`，其次读取 `Authorization`（兼容 `Bearer <token>`）；`deploy/archguard.caddy` 剥离 `Authorization` 不影响前端。值可以是身份编号或配置的 token；不带时使用默认身份，未知值返回 401 `NOT_AUTHENTICATED`。
+- **职责规则**：决策需要 `approver` 角色，默认拒绝申请人自批；项目范围仍按 `projects` 校验。申请人和审批人由后端解析出的身份产生，请求体不能传 `approverId` 或 `role`。
+- **页面**：右上角「当前身份」下拉切换，选择保存在 `localStorage`。
 
-```json
-[
-  {"token":"demo-member-token","actorId":"u-member","name":"成员甲","roles":["member"],"projects":["<projectId>"]},
-  {"token":"demo-approver-token","actorId":"u-approver","name":"审批乙","roles":["member","approver"],"projects":["<projectId>"]}
-]
-```
-
-申请人和审批人都由后端身份产生，前端不能传 `approverId` 或 `role` 提权。所有接口（含历史查询、报告、幂等重放）都校验项目成员与角色；决策需要本项目的 `approver` 角色；默认拒绝申请人自批。令牌不写入 Git、日志或报告。
+身份切换不是安全边界，任何能访问服务的人都可以选择审批人身份。不要把服务直接暴露在公网。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/api/auth/status` | 是否需要初始化、是否启用演示令牌、会话闲置时长 |
-| `POST` | `/api/auth/setup` | 用初始化码创建首个管理员并登录 |
-| `POST` | `/api/auth/login` / `logout` | 登录（连续失败锁定，429 `RATE_LIMITED`）/ 注销当前会话 |
-| `GET` / `DELETE` | `/api/auth/sessions[/:sessionId]` | 本人会话列表 / 注销指定会话 |
-| `POST` | `/api/auth/password` | 修改密码（保留当前会话，注销其他会话） |
-| `GET` | `/api/users/directory` | 启用账号目录（添加成员用） |
-| `GET` / `POST` / `PATCH` | `/api/users[/:userId]` | 管理员管理账号 |
-| `GET` / `PUT` / `DELETE` | `/api/projects/:projectId/members[/:username]` | 项目成员；修改需负责人或管理员 |
+| `GET` | `/api/session` | 当前身份 |
+| `GET` | `/api/identities` | 可切换的演示身份（不返回 token） |
 
 ## 7. 最终接口
 
@@ -190,11 +177,11 @@ npm run demo:d -w @archguard/api
 
 ## 10. 实际测试结果
 
-2026-12-10 本机（Node v26）：
+2026-12-12 本机（Node v24）：
 
 ```text
 npm run check  通过（api + web 类型检查）
-npm test       通过（13 个测试文件、77 项测试，0 失败）
+npm test       通过（12 个测试文件、69 项测试，0 失败）
 npm run build  通过
 ```
 
@@ -203,8 +190,7 @@ npm run build  通过
 ## 11. 已知限制与剩余集成事项
 
 - 默认 provider 已接入确定性 `AnalysisAdapter` / `ScenarioAdapter`，复用现有影响分析和排程重算；`ARCHGUARD_ENABLE_DEMO_FIXTURES=1` 可继续启用测试夹具。
-- 账号、会话和项目成员权限已内置；尚未对接外部 SSO（OIDC/SAML），也没有自助注册和邮件找回密码，账号由管理员创建和重置。生产环境不要设置 `ARCHGUARD_ACTORS_JSON`。
-- 登录失败计数保存在 API 进程内存中，多实例部署时各实例分别计数；会话本身存在 SQLite，多实例共享。
+- 无登录鉴权：任何能访问服务的人都可以切换为审批人。只适合本机或受控网络演示；对外部署需要在反向代理层加访问控制，或从 `65883ef` 恢复账号鉴权。
 - 延期待办可以正式排期和带原因改期，历史只增不改；排期不会自动创建或发布计划版本，如要把未来暂估转为正式基线，仍需通过计划模块发布新版本。暂不支持取消排期。
 - 复扫比较复用现有 `compareArchitecture`；规则版本、分层配置或解析器版本不一致时明确返回不可比原因，不会输出误导性的“问题已清零”。
 - 报告页面已提供 JSON 下载和浏览器打印；尚未直接生成 PDF/Word 文件。
