@@ -5,6 +5,7 @@ import type {
   ScenarioTaskDiff,
 } from '@archguard/contracts'
 import { api } from '../api'
+import { createIdempotencyKey } from '../idempotency-key'
 import { PlanSummary } from './PlanSummary'
 import { useActorSession } from '../useActorSession'
 
@@ -407,9 +408,9 @@ export function ApprovalsPage({ project }: { project: Project }) {
     setBusy(decision)
     setError('')
     setNotice('')
-    const key = decisionKeys.current[decision] ?? crypto.randomUUID()
-    decisionKeys.current[decision] = key
     try {
+      const key = decisionKeys.current[decision] ?? createIdempotencyKey()
+      decisionKeys.current[decision] = key
       const result = await api.decideChangeRequest(project.id, detail.id, {
         decision,
         comment: decisionComment.trim(),
