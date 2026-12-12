@@ -7,7 +7,6 @@ import type {
 import { api } from '../api'
 import { PlanSummary } from './PlanSummary'
 import { useActorSession } from '../useActorSession'
-import { rolesFor } from '../auth'
 
 const statusLabels: Record<ChangeRequest['status'], string> = {
   draft: '草稿',
@@ -440,8 +439,8 @@ export function ApprovalsPage({ project }: { project: Project }) {
 
   const actor = session.actor
   if (!actor) return null
-  const roles = rolesFor(actor, project.id)
-  const isApprover = roles.includes('approver')
+  const inProject = actor.projects === 'all' || actor.projects.includes(project.id)
+  const isApprover = inProject && actor.roles.includes('approver')
 
   const latestAnalysis = analyses[0]
   const latestScenarios = scenarioRevisions[0]

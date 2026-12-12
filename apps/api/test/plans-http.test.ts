@@ -14,11 +14,7 @@ import { SqliteStore } from '../src/storage/sqlite-store'
 test('planning HTTP: generation is a draft; editing, validation, legacy import and publication share a baseline', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'archguard-plans-http-'))
   const previous = process.env.ARCHGUARD_DATA_DIR
-  const previousActors = process.env.ARCHGUARD_ACTORS_JSON
   process.env.ARCHGUARD_DATA_DIR = directory
-  process.env.ARCHGUARD_ACTORS_JSON = JSON.stringify([
-    { token: 'planner-token', actorId: 'u-planner', name: '计划员', roles: ['member'], projects: ['*'] },
-  ])
   const app = await NestFactory.create(AppModule, { logger: false })
   app.setGlobalPrefix('api')
   try {
@@ -34,10 +30,7 @@ test('planning HTTP: generation is a draft; editing, validation, legacy import a
     })
     await app.listen(0, '127.0.0.1')
     const base = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}/api/projects/${project.id}/plan-versions`
-    assert.equal((await fetch(base + '/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401)
-    const post = (path: string, body: unknown) => fetch(base + path, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer planner-token' }, body: JSON.stringify(body),
-    })
+    const post = (path: string, body: unknown) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     assert.equal((await post('/generate', { description: '导出审计' })).status, 409)
     app.get(LlmGateway).configure({ apiKey: 'test-only' })
     assert.equal((await post('/generate', { description: '审计', scanId: foreignScan.id })).status, 404)
@@ -76,8 +69,6 @@ test('planning HTTP: generation is a draft; editing, validation, legacy import a
     await app.close()
     if (previous === undefined) delete process.env.ARCHGUARD_DATA_DIR
     else process.env.ARCHGUARD_DATA_DIR = previous
-    if (previousActors === undefined) delete process.env.ARCHGUARD_ACTORS_JSON
-    else process.env.ARCHGUARD_ACTORS_JSON = previousActors
     const resolved = join(tmpdir(), directory.split(/[\\/]/).at(-1)!)
     assert.equal(resolved, directory)
     rmSync(directory, { recursive: true, force: true })

@@ -410,99 +410,18 @@ export interface ConfirmAnalysisInput {
   acknowledgedOpenItems: string[]
 }
 
-export type ProjectRole = 'member' | 'approver' | 'owner'
-
 export interface SessionActor {
   id: string
   name: string
-  /** 所有项目角色的并集，兼容旧页面；按项目判断权限请用 projectRoles。 */
-  roles: ProjectRole[]
+  roles: ('member' | 'approver')[]
   projects: string[] | 'all'
-  /** 每个项目的角色；演示令牌按 projects 统一授予 roles。 */
-  projectRoles: Record<string, ProjectRole[]>
-  isAdmin: boolean
-  authKind: 'password' | 'demo-token'
 }
 
-export interface AuthStatus {
-  /** 尚无任何账号，需要用 API 控制台打印的初始化码创建第一个管理员。 */
-  setupRequired: boolean
-  /** 是否启用了 ARCHGUARD_ACTORS_JSON 演示令牌（仅开发与测试）。 */
-  demoTokensEnabled: boolean
-  sessionTtlHours: number
-}
-
-export interface LoginInput {
-  username: string
-  password: string
-}
-
-export interface SetupAdminInput {
-  setupCode: string
-  username: string
-  displayName: string
-  password: string
-}
-
-export interface LoginResult {
-  token: string
-  expiresAt: string
-  actor: SessionActor
-}
-
-export interface UserSession {
+/** 页面右上角可切换的演示身份（无登录鉴权）。 */
+export interface DemoIdentity {
   id: string
-  createdAt: string
-  lastSeenAt: string
-  expiresAt: string
-  userAgent: string | null
-  current: boolean
-}
-
-export interface ChangePasswordInput {
-  currentPassword: string
-  newPassword: string
-}
-
-export interface UserAccount {
-  id: string
-  username: string
-  displayName: string
-  isAdmin: boolean
-  disabled: boolean
-  createdAt: string
-  passwordChangedAt: string
-}
-
-export interface CreateUserInput {
-  username: string
-  displayName: string
-  password: string
-  isAdmin?: boolean
-}
-
-export interface UpdateUserInput {
-  displayName?: string
-  isAdmin?: boolean
-  disabled?: boolean
-  /** 管理员重置密码；会注销该用户的全部会话。 */
-  password?: string
-}
-
-export interface ProjectMember {
-  projectId: string
-  userId: string
-  username: string
-  displayName: string
-  roles: ProjectRole[]
-  disabled: boolean
-  addedBy: string | null
-  createdAt: string
-  updatedAt: string
-}
-
-export interface SetProjectMemberInput {
-  roles: ProjectRole[]
+  name: string
+  roles: ('member' | 'approver')[]
 }
 
 export type ApprovalOutcome = 'approved' | 'rejected'

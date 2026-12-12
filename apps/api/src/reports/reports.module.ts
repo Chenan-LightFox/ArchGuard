@@ -1,7 +1,6 @@
 import {
   Controller,
   Get,
-  Headers,
   Inject,
   Module,
   Param,
@@ -10,6 +9,7 @@ import {
 } from '@nestjs/common'
 import type { ArchitectureComparison, ChangeReport } from '@archguard/contracts'
 import { ActorResolver } from '../changes/actor'
+import { ActorHeader } from '../changes/actor-header'
 import { ChangesModule } from '../changes/changes.module'
 import { fail, toHttpException } from '../changes/errors'
 import { SqliteStore } from '../storage/sqlite-store'
@@ -28,7 +28,7 @@ export class ReportsController {
     @Param('changeId', ParseUUIDPipe) changeId: string,
     @Query('submissionId') submissionId: string | undefined,
     @Query('implementationCheckId') implementationCheckId: string | undefined,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
   ): ChangeReport {
     try {
       this.store.authorizeMember(this.actors.resolve(authorization), projectId)

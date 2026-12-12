@@ -2,7 +2,6 @@ import {
   Body,
   Controller,
   Get,
-  Headers,
   HttpCode,
   HttpStatus,
   Inject,
@@ -29,12 +28,14 @@ import type {
   ScenarioRevision,
   ScenarioInputSet,
   ScheduleDeferredItemInput,
+  DemoIdentity,
   SessionActor,
   UpdateChangeRequestInput,
 } from '@archguard/contracts'
 import type { AnalysisAdapter, AnalysisContext, ScenarioAdapter } from './adapters'
 import { ANALYSIS_ADAPTER, SCENARIO_ADAPTER } from './adapters'
 import { ActorResolver, toSessionActor } from './actor'
+import { ActorHeader } from './actor-header'
 import { createFixtureAdapters } from './fixture-adapters'
 import { createProductionAdapters, normalizeScenarioInputs } from './production-adapters'
 import { fail, toHttpException } from './errors'
@@ -62,19 +63,26 @@ const MAX_OPEN_ITEMS = 200
 
 export { parseAiReview } from './change-analyses.controller'
 
-@Controller('session')
+@Controller()
 export class SessionController {
   constructor(@Inject(ActorResolver) private readonly actors: ActorResolver) {}
 
-  @Get()
-  current(@Headers('authorization') authorization: string | undefined): SessionActor {
+  /** 当前选择的演示身份；未指定时为默认身份。 */
+  @Get('session')
+  current(@ActorHeader() authorization: string | undefined): SessionActor {
     try {
       const actor = this.actors.resolve(authorization)
-      if (!actor) fail('NOT_AUTHENTICATED', 401, '请先登录，或会话已过期。')
+      if (!actor) fail('NOT_AUTHENTICATED', 401, '未知的演示身份。')
       return toSessionActor(actor)
     } catch (error) {
       throw toHttpException(error)
     }
+  }
+
+  /** 页面右上角可切换的演示身份。 */
+  @Get('identities')
+  identities(): DemoIdentity[] {
+    return this.actors.identities()
   }
 }
 
@@ -217,7 +225,7 @@ export class ChangesController {
   @HttpCode(HttpStatus.CREATED)
   create(
     @Param('projectId', ParseUUIDPipe) projectId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
     @Body() body: unknown,
   ): ChangeRequest {
     return this.run(() => this.store.createChangeRequest(projectId, this.actors.resolve(authorization), parseCreate(body)))
@@ -226,7 +234,7 @@ export class ChangesController {
   @Get()
   list(
     @Param('projectId', ParseUUIDPipe) projectId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
   ): ChangeRequest[] {
     return this.run(() => {
       this.store.authorizeMember(this.actors.resolve(authorization), projectId)
@@ -238,7 +246,7 @@ export class ChangesController {
   detail(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
   ): ChangeRequest {
     return this.run(() => {
       this.store.authorizeMember(this.actors.resolve(authorization), projectId)
@@ -252,7 +260,7 @@ export class ChangesController {
   update(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
     @Body() body: unknown,
   ): ChangeRequest {
     return this.run(() => this.store.updateChangeRequest(projectId, changeId, this.actors.resolve(authorization), parseUpdate(body)))
@@ -263,7 +271,7 @@ export class ChangesController {
   async addAnalysis(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
     @Body() body: unknown,
   ): Promise<AnalysisRevision> {
     try {
@@ -306,7 +314,7 @@ export class ChangesController {
   listAnalyses(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
   ): AnalysisRevision[] {
     return this.run(() => {
       this.store.authorizeMember(this.actors.resolve(authorization), projectId)
@@ -320,7 +328,7 @@ export class ChangesController {
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
     @Param('analysisId', ParseUUIDPipe) analysisId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
     @Body() body: unknown,
   ): AnalysisRevision {
     return this.run(() => {
@@ -343,7 +351,7 @@ export class ChangesController {
   addScenarios(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
     @Body() body: unknown,
   ): ScenarioRevision {
     return this.run(() => {
@@ -358,7 +366,7 @@ export class ChangesController {
   previewScenarios(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
     @Body() body: unknown,
   ): ScenarioDraft {
     return this.run(() => this.computeScenarios(projectId, changeId, authorization, body).draft)
@@ -368,7 +376,7 @@ export class ChangesController {
   listScenarios(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
   ): ScenarioRevision[] {
     return this.run(() => {
       this.store.authorizeMember(this.actors.resolve(authorization), projectId)
@@ -381,7 +389,7 @@ export class ChangesController {
   submit(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
     @Body() body: unknown,
   ): ChangeSubmission {
     return this.run(() => {
@@ -397,7 +405,7 @@ export class ChangesController {
   listSubmissions(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
   ): ChangeSubmission[] {
     return this.run(() => {
       this.store.authorizeMember(this.actors.resolve(authorization), projectId)
@@ -410,7 +418,7 @@ export class ChangesController {
   decide(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
     @Body() body: unknown,
   ): ApprovalResult {
     return this.run(() => this.store.decideChangeRequest(projectId, changeId, this.actors.resolve(authorization), parseDecide(body)))
@@ -420,7 +428,7 @@ export class ChangesController {
   listDecisions(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
   ): ApprovalDecision[] {
     return this.run(() => {
       this.store.authorizeMember(this.actors.resolve(authorization), projectId)
@@ -432,7 +440,7 @@ export class ChangesController {
   listDeferredItems(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
   ): DeferredItem[] {
     return this.run(() => {
       this.store.authorizeMember(this.actors.resolve(authorization), projectId)
@@ -445,7 +453,7 @@ export class ChangesController {
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
     @Param('deferredItemId', ParseUUIDPipe) deferredItemId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
     @Body() body: unknown,
   ): DeferredItem {
     return this.run(() => this.store.scheduleDeferredItem(
@@ -465,7 +473,7 @@ export class ProjectDeferredItemsController {
   @Get()
   list(
     @Param('projectId', ParseUUIDPipe) projectId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
     @Query('status') status: string | undefined,
   ): ProjectDeferredItem[] {
     try {
@@ -483,6 +491,7 @@ export class ProjectDeferredItemsController {
   imports: [StorageModule, LlmModule],
   controllers: [ChangesController, ChangeAnalysesController, SessionController, ProjectDeferredItemsController],
   providers: [
+    { provide: ActorResolver, useFactory: () => new ActorResolver() },
     {
       provide: AI_IMPACT_REVIEWER,
       inject: [LlmGateway, OpenAiCompatibleProvider],
@@ -504,5 +513,6 @@ export class ProjectDeferredItemsController {
         : createProductionAdapters().scenario,
     },
   ],
+  exports: [ActorResolver],
 })
 export class ChangesModule {}

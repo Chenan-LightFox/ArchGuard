@@ -42,7 +42,7 @@ import type {
   ScheduleDeferredItemInput,
   UpdateChangeRequestInput,
 } from '@archguard/contracts'
-import { rolesInProject, type Actor } from '../changes/actor'
+import type { Actor } from '../changes/actor'
 import { fail } from '../changes/errors'
 import { recomputePlan } from '../plans/build-plan'
 import { compareArchitecture } from '../architecture/rules'
@@ -242,30 +242,6 @@ export class SqliteStore {
       this.db.exec('BEGIN IMMEDIATE;')
       try {
         this.db.exec(`
-        CREATE TABLE IF NOT EXISTS users (
-          id TEXT PRIMARY KEY,
-          username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-          display_name TEXT NOT NULL,
-          password_hash TEXT NOT NULL,
-          is_admin INTEGER NOT NULL DEFAULT 0,
-          disabled INTEGER NOT NULL DEFAULT 0,
-          password_changed_at TEXT NOT NULL,
-          created_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS user_sessions (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL REFERENCES users(id),
-          token_hash TEXT NOT NULL UNIQUE,
-          created_at TEXT NOT NULL,
-          last_seen_at TEXT NOT NULL,
-          expires_at TEXT NOT NULL,
-          absolute_expires_at TEXT NOT NULL,
-          revoked_at TEXT,
-          user_agent TEXT
-        );
-        CREATE INDEX IF NOT EXISTS user_sessions_user ON user_sessions(user_id, created_at DESC);
-
         CREATE TABLE IF NOT EXISTS projects (
           id TEXT PRIMARY KEY,
           name TEXT NOT NULL,
@@ -402,17 +378,6 @@ export class SqliteStore {
           idempotency_key TEXT NOT NULL UNIQUE,
           request_fingerprint TEXT NOT NULL
         );
-
-        CREATE TABLE IF NOT EXISTS project_members (
-          project_id TEXT NOT NULL REFERENCES projects(id),
-          user_id TEXT NOT NULL REFERENCES users(id),
-          roles_json TEXT NOT NULL,
-          added_by TEXT,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          PRIMARY KEY (project_id, user_id)
-        );
-        CREATE INDEX IF NOT EXISTS project_members_user ON project_members(user_id);
 
         CREATE TABLE IF NOT EXISTS deferred_items (
           id TEXT PRIMARY KEY,
@@ -596,10 +561,6 @@ export class SqliteStore {
     this.db.close()
   }
 
-  /** 同一数据库连接，供账号与会话存储（AuthStore）在同一事务语义下使用。 */
-  connection(): DatabaseSync {
-    return this.db
-  }
 
   ping(): void {
     this.db.prepare('SELECT 1').get()
@@ -732,7 +693,6 @@ export class SqliteStore {
       this.db.prepare('DELETE FROM repository_scans WHERE project_id = ?').run(id)
       this.db.prepare('DELETE FROM scan_preflights WHERE project_id = ?').run(id)
       this.db.prepare('DELETE FROM plan_versions WHERE project_id = ?').run(id)
-      this.db.prepare('DELETE FROM project_members WHERE project_id = ?').run(id)
       const { changes } = this.db.prepare('DELETE FROM projects WHERE id = ?').run(id)
       this.db.exec('COMMIT')
       return changes > 0
@@ -883,8 +843,8 @@ export class SqliteStore {
   // ===== 角色 D：变更申请、分析、方案、提交、审批、实施 =====
 
   private requireActor(actor: Actor | undefined, projectId: string): Actor {
-    if (!actor) fail('NOT_AUTHENTICATED', 401, '请先登录，或会话已过期。')
-    if (rolesInProject(actor, projectId).size === 0) {
+    if (!actor) fail('NOT_AUTHENTICATED', 401, '未知的演示身份。')
+    if (actor.projects !== 'all' && !actor.projects.has(projectId)) {
       fail('FORBIDDEN', 403, '当前身份不是该项目成员。')
     }
     return actor
@@ -892,13 +852,13 @@ export class SqliteStore {
 
   private requireMember(actor: Actor | undefined, projectId: string): Actor {
     const member = this.requireActor(actor, projectId)
-    if (!rolesInProject(member, projectId).has('member')) fail('FORBIDDEN', 403, '当前身份没有项目成员权限。')
+    if (!member.roles.has('member')) fail('FORBIDDEN', 403, '当前身份没有项目成员权限。')
     return member
   }
 
   private requireApprover(actor: Actor | undefined, projectId: string): Actor {
     const approver = this.requireActor(actor, projectId)
-    if (!rolesInProject(approver, projectId).has('approver')) fail('FORBIDDEN', 403, '当前身份没有审批权限。')
+    if (!approver.roles.has('approver')) fail('FORBIDDEN', 403, '当前身份没有审批权限。')
     return approver
   }
 

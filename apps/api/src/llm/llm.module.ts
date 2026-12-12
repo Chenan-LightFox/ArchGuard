@@ -1,6 +1,5 @@
 import { BadRequestException, Body, Controller, Delete, Get, Inject, Injectable, Module, Put } from '@nestjs/common'
 import type { LlmSettingsStatus } from '@archguard/contracts'
-import { AdminOnly } from '../auth/auth.guard'
 
 interface LlmConnection {
   apiKey: string
@@ -107,11 +106,9 @@ class LlmSettingsController {
   @Get()
   status() { return this.gateway.status() }
 
-  @AdminOnly()
   @Put()
   configure(@Body() body: unknown) { return this.gateway.configure(body) }
 
-  @AdminOnly()
   @Delete()
   clear() { return this.gateway.clear() }
 }

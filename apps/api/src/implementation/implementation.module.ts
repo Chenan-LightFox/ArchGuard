@@ -2,7 +2,6 @@ import {
   Body,
   Controller,
   Get,
-  Headers,
   HttpCode,
   HttpStatus,
   Inject,
@@ -14,6 +13,7 @@ import {
 import type { ImplementationCheck, ImplementationCheckInput } from '@archguard/contracts'
 import { ChangesModule } from '../changes/changes.module'
 import { ActorResolver } from '../changes/actor'
+import { ActorHeader } from '../changes/actor-header'
 import { fail, toHttpException } from '../changes/errors'
 import { SqliteStore } from '../storage/sqlite-store'
 import { StorageModule } from '../storage/storage.module'
@@ -73,7 +73,7 @@ export class ImplementationController {
   record(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
     @Body() body: unknown,
   ): ImplementationCheck {
     return this.run(() => this.store.saveImplementationCheck(projectId, changeId, this.actors.resolve(authorization), parseInput(body)))
@@ -83,7 +83,7 @@ export class ImplementationController {
   list(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('changeId', ParseUUIDPipe) changeId: string,
-    @Headers('authorization') authorization: string | undefined,
+    @ActorHeader() authorization: string | undefined,
   ): ImplementationCheck[] {
     return this.run(() => {
       this.store.authorizeMember(this.actors.resolve(authorization), projectId)
